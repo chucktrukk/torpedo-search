@@ -52,6 +52,7 @@ pub enum Msg {
     SetSaveTemplateName { value: str }
     SaveCurrentAsTemplate
     ToggleTemplateMenu { idx: u64 }
+    CloseSidebarMenus
     UpdateTemplate { idx: u64 }
     StartRenameTemplate { idx: u64 }
     SetRenameTemplateInput { value: str }
@@ -695,11 +696,18 @@ pub fn reduce_pure(mut s: AppState, move msg: Msg) -> u8 {
         }
         .ToggleTemplateMenu { idx } => {
             s.tpl_rename_idx = .None
+            s.tc_edit_idx = .None
             if s.tpl_menu_idx is .Some(cur) && cur == idx {
                 s.tpl_menu_idx = .None
             } else {
                 s.tpl_menu_idx = .Some(idx)
             }
+            0u8
+        }
+        .CloseSidebarMenus => {
+            s.tpl_menu_idx = .None
+            s.tpl_rename_idx = .None
+            s.tc_edit_idx = .None
             0u8
         }
         .UpdateTemplate { idx } => {
@@ -774,6 +782,8 @@ pub fn reduce_pure(mut s: AppState, move msg: Msg) -> u8 {
             0u8
         }
         .ToggleTagClassMenu { idx } => {
+            s.tpl_menu_idx = .None
+            s.tpl_rename_idx = .None
             if s.tc_edit_idx is .Some(cur) && cur == idx {
                 s.tc_edit_idx = .None
             } else if idx < s.store.tag_classes.len() {
@@ -1329,14 +1339,206 @@ pub fn draw_app(s: AppState, mut v: ui.View<Msg>) {
     let p = palette_for(s.dark)
     let st_root = v.style(ui.Style { bg: .Some(p.bg) })
     v.key(ui.KeyIn.Enter, ui.Mods { cmd: true }, Msg.RunSearch)
+    v.key(ui.KeyIn.Escape, ui.Mods {}, Msg.CloseSidebarMenus)
 
-    v.row("root", ui.Box { w: .Fill, h: .Fill, style: st_root }) { mut v =>
-        draw_sidebar(s, p, mut v)
-        draw_vsplit(p, "div-left", 0u8, mut v)
-        draw_main_workspace(s, p, mut v)
-        if s.show_preview_pane {
-            draw_vsplit(p, "div-right", 2u8, mut v)
-            draw_preview_pane(s, p, mut v)
+    let hover_tip = ""
+    v.stack("app-stack", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        v.row("root", ui.Box { w: .Fill, h: .Fill, style: st_root }) { mut v =>
+            draw_sidebar(s, p, mut hover_tip, mut v)
+            draw_vsplit(p, "div-left", 0u8, mut v)
+            draw_main_workspace(s, p, mut hover_tip, mut v)
+            if s.show_preview_pane {
+                draw_vsplit(p, "div-right", 2u8, mut v)
+                draw_preview_pane(s, p, mut hover_tip, mut v)
+            }
+        }
+        if s.tpl_menu_idx.is_some() || s.tc_edit_idx.is_some() {
+            draw_sidebar_popover_overlay(s, p, mut v)
+        }
+        if !hover_tip.is_empty() {
+            draw_global_tooltip_overlay(hover_tip, p, mut v)
+        }
+    }
+}
+
+priv fn draw_global_tooltip_overlay(tip: str, p: Palette, mut v: ui.View<Msg>) {
+    let st_wrap = v.style(ui.Style {
+        pad: ui.Insets { left: 20.0, top: 0.0, right: 20.0, bottom: 44.0, specified: true }
+        overlay: true
+    })
+    let st_chip = v.style(ui.Style {
+        bg: .Some(ui.Color.with_alpha(p.primary, 0.94))
+        radius: 7.0
+        pad: ui.Insets.xy(11.0, 6.0)
+        shadow_blur: 12.0
+        shadow_dy: 4.0
+        shadow_alpha: 0.22
+        overlay: true
+        frost: 0.72
+        animate: true
+        fade_enter: true
+        fade_exit: true
+        group_opacity: true
+        transition: tr_overlay()
+    })
+    let st_txt = v.style(ui.Style {
+        color: .Some(p.primary_fg)
+        font: font_small_medium()
+        overlay: true
+    })
+    v.col("global-tip-layer", ui.Box { w: .Fill, h: .Fill, justify: .End, align: .Center, style: st_wrap }) { mut v =>
+        v.decorative()
+        v.row("global-tip-chip", ui.Box { w: .Hug, align: .Center, style: st_chip }) { mut v =>
+            v.decorative()
+            v.text("global-tip-tx", tip, st_txt)
+        }
+    }
+}
+
+priv fn draw_sidebar_popover_overlay(s: AppState, p: Palette, mut v: ui.View<Msg>) {
+    let top_y: f32 = if s.tpl_menu_idx is .Some(i) {
+        98.0 + i.to_f32() * 32.0
+    } else if s.tc_edit_idx is .Some(i) {
+        142.0 + s.store.templates.len().to_f32() * 32.0 + i.to_f32() * 32.0
+    } else {
+        110.0
+    }
+    let st_wrap = v.style(ui.Style {
+        pad: ui.Insets { left: s.sidebar_w + 8.0, top: top_y, right: 0.0, bottom: 0.0, specified: true }
+        overlay: true
+    })
+    let st_card = v.style(ui.Style {
+        bg: .Some(ui.Color.with_alpha(p.bg, 0.96))
+        border: .Some(p.border)
+        border_w: 1.0
+        radius: 10.0
+        pad: ui.Insets.all(6.0)
+        shadow_blur: 18.0
+        shadow_dy: 6.0
+        shadow_alpha: 0.18
+        overlay: true
+        frost: 0.80
+        animate: true
+        fade_enter: true
+        fade_exit: true
+        group_opacity: true
+        transition: tr_overlay()
+    })
+    let st_row = v.style(ui.Style {
+        bg: .Some(ui.Color.clear())
+        hover_bg: .Some(p.accent_hover)
+        radius: 6.0
+        pad: ui.Insets.xy(9.0, 6.0)
+        overlay: true
+        animate: true
+        transition: tr_micro()
+    })
+    let st_del_row = v.style(ui.Style {
+        bg: .Some(ui.Color.clear())
+        hover_bg: .Some(p.badge_excl_bg)
+        radius: 6.0
+        pad: ui.Insets.xy(9.0, 6.0)
+        overlay: true
+        animate: true
+        transition: tr_micro()
+    })
+    let st_hdr = v.style(ui.Style { color: .Some(p.muted_fg), font: font_section(), pad: ui.Insets.xy(8.0, 4.0), overlay: true })
+    let st_txt = v.style(ui.Style { color: .Some(p.fg), font: font_small_medium(), overlay: true })
+    let st_del_txt = v.style(ui.Style { color: .Some(p.badge_excl_fg), font: font_small_medium(), overlay: true })
+    let st_sep = v.style(ui.Style { bg: .Some(p.border), overlay: true })
+    let st_field = v.style(ui.Style {
+        bg: .Some(p.bg)
+        border: .Some(p.input_border)
+        border_w: 1.0
+        color: .Some(p.fg)
+        radius: 6.0
+        pad: ui.Insets.xy(8.0, 5.0)
+        font: font_small()
+        overlay: true
+    })
+    let st_primary = v.style(ui.Style {
+        bg: .Some(p.primary)
+        hover_bg: .Some(p.primary_hover)
+        color: .Some(p.primary_fg)
+        radius: 6.0
+        pad: ui.Insets.xy(10.0, 5.0)
+        font: font_small_medium()
+        overlay: true
+    })
+    let st_close = v.style(ui.Style {
+        bg: .Some(ui.Color.clear())
+        hover_bg: .Some(p.accent_hover)
+        color: .Some(p.muted_fg)
+        radius: 4.0
+        pad: ui.Insets.xy(5.0, 2.0)
+        font: font_small()
+        overlay: true
+    })
+
+    v.col("sb-pop-layer", ui.Box { w: .Fill, h: .Hug, align: .Start, style: st_wrap }) { mut v =>
+        if s.tpl_menu_idx is .Some(i) && i < s.store.templates.len() {
+            let t = s.store.templates[i]
+            let is_ren = if s.tpl_rename_idx is .Some(ri) { ri == i } else { false }
+            v.col("tpl-pop-card", ui.Box { w: .Fixed { pt: 236.0 }, gap: 2.0, style: st_card }) { mut v =>
+                v.row("tpl-pop-top", ui.Box { w: .Fill, justify: .SpaceBetween, align: .Center }) { mut v =>
+                    v.text("tpl-pop-nm", t.name, st_hdr)
+                    v.button_styled("tpl-pop-x", "×", st_close, Msg.CloseSidebarMenus)
+                }
+                v.rect("tpl-pop-s0", ui.Box { w: .Fill, h: .Fixed { pt: 1.0 }, style: st_sep })
+                if is_ren {
+                    v.col("tpl-pop-ren", ui.Box { w: .Fill, gap: 6.0, pad: ui.Insets.all(6.0) }) { mut v =>
+                        v.field("tpl-pop-rin", "Template name", s.tpl_rename_input, ui.FieldSpec { h: .Fixed { pt: 28.0 }, style: st_field }) { move val =>
+                            Msg.SetRenameTemplateInput { value: move val }
+                        }
+                        v.on_key(ui.KeyIn.Enter, ui.Mods {}, Msg.CommitRenameTemplate)
+                        v.row("tpl-pop-rbtns", ui.Box { w: .Fill, justify: .End, gap: 6.0 }) { mut v =>
+                            v.button_styled("tpl-pop-rsave", "Save name", st_primary, Msg.CommitRenameTemplate)
+                        }
+                    }
+                } else {
+                    v.row("tpl-pop-upd", ui.Box { w: .Fill, gap: 8.0, align: .Center, style: st_row }) { mut v =>
+                        v.on_click(Msg.UpdateTemplate { idx: i })
+                        v.icon("tpl-pop-uic", "arrow.triangle.2.circlepath", ui.Size { w: 13.0, h: 13.0 }, ui.IconSpec { kind: .Symbol, weight: 1u8, pt_size: 12.0, tint: .Color { color: p.tint_blue }, overlay: true })
+                        v.text("tpl-pop-utx", "Save current search here", st_txt)
+                    }
+                    v.row("tpl-pop-rn", ui.Box { w: .Fill, gap: 8.0, align: .Center, style: st_row }) { mut v =>
+                        v.on_click(Msg.StartRenameTemplate { idx: i })
+                        v.icon("tpl-pop-ric", "pencil", ui.Size { w: 13.0, h: 13.0 }, ui.IconSpec { kind: .Symbol, weight: 1u8, pt_size: 12.0, tint: .Color { color: p.muted_fg }, overlay: true })
+                        v.text("tpl-pop-rtx", "Rename", st_txt)
+                    }
+                    v.rect("tpl-pop-s1", ui.Box { w: .Fill, h: .Fixed { pt: 1.0 }, style: st_sep })
+                    v.row("tpl-pop-del", ui.Box { w: .Fill, gap: 8.0, align: .Center, style: st_del_row }) { mut v =>
+                        v.on_click(Msg.DeleteTemplate { idx: i })
+                        v.icon("tpl-pop-dic", "trash", ui.Size { w: 13.0, h: 13.0 }, ui.IconSpec { kind: .Symbol, weight: 1u8, pt_size: 12.0, tint: .Color { color: p.badge_excl_fg }, overlay: true })
+                        v.text("tpl-pop-dtx", "Delete template", st_del_txt)
+                    }
+                }
+            }
+        } else if s.tc_edit_idx is .Some(i) && i < s.store.tag_classes.len() {
+            v.col("tc-pop-card", ui.Box { w: .Fixed { pt: 248.0 }, gap: 6.0, style: st_card }) { mut v =>
+                v.row("tc-pop-top", ui.Box { w: .Fill, justify: .SpaceBetween, align: .Center }) { mut v =>
+                    v.text("tc-pop-nm", "Edit tag class", st_hdr)
+                    v.button_styled("tc-pop-x", "×", st_close, Msg.CloseSidebarMenus)
+                }
+                v.rect("tc-pop-s0", ui.Box { w: .Fill, h: .Fixed { pt: 1.0 }, style: st_sep })
+                v.col("tc-pop-flds", ui.Box { w: .Fill, gap: 6.0, pad: ui.Insets.xy(4.0, 2.0) }) { mut v =>
+                    v.field("tc-pop-n", "Class name", s.tc_edit_name, ui.FieldSpec { h: .Fixed { pt: 28.0 }, style: st_field }) { move val =>
+                        Msg.SetEditTagClassName { value: move val }
+                    }
+                    v.field("tc-pop-t", "Tags (a, b)", s.tc_edit_tags, ui.FieldSpec { h: .Fixed { pt: 28.0 }, style: st_field }) { move val =>
+                        Msg.SetEditTagClassTags { value: move val }
+                    }
+                    v.on_key(ui.KeyIn.Enter, ui.Mods {}, Msg.CommitEditTagClass)
+                }
+                v.row("tc-pop-btns", ui.Box { w: .Fill, justify: .SpaceBetween, align: .Center, pad: ui.Insets.xy(4.0, 2.0) }) { mut v =>
+                    v.row("tc-pop-del", ui.Box { w: .Hug, gap: 6.0, align: .Center, style: st_del_row }) { mut v =>
+                        v.on_click(Msg.DeleteTagClass { idx: i })
+                        v.icon("tc-pop-dic", "trash", ui.Size { w: 12.0, h: 12.0 }, ui.IconSpec { kind: .Symbol, weight: 1u8, pt_size: 11.5, tint: .Color { color: p.badge_excl_fg }, overlay: true })
+                        v.text("tc-pop-dtx", "Delete", st_del_txt)
+                    }
+                    v.button_styled("tc-pop-save", "Save", st_primary, Msg.CommitEditTagClass)
+                }
+            }
         }
     }
 }
@@ -1454,7 +1656,7 @@ priv fn draw_icon_btn(
     }
 }
 
-priv fn draw_sidebar(s: AppState, p: Palette, mut v: ui.View<Msg>) {
+priv fn draw_sidebar(s: AppState, p: Palette, mut tip: str, mut v: ui.View<Msg>) {
     let st_side = v.style(ui.Style { bg: .Some(p.sidebar) })
     let st_top = v.style(ui.Style { pad: ui.Insets { left: 14.0, top: 24.0, right: 12.0, bottom: 0.0, specified: true } })
     let st_scroll = v.style(ui.Style { pad: ui.Insets.xy(10.0, 6.0) })
@@ -1508,36 +1710,6 @@ priv fn draw_sidebar(s: AppState, p: Palette, mut v: ui.View<Msg>) {
                     v.text("tpl-hdr", "Templates", st_sec)
                     v.button_styled("tpl-add-tog", if s.show_save_template { "Done" } else { "+ Save" }, st_ghost, Msg.ToggleSaveTemplateDrawer)
                 }
-                let st_sub_card = v.style(ui.Style {
-                    bg: .Some(p.bg)
-                    border: .Some(p.border)
-                    border_w: 1.0
-                    radius: 7.0
-                    pad: ui.Insets.all(6.0)
-                    animate: true
-                    fade_enter: true
-                    fade_exit: true
-                    group_opacity: true
-                    transition: tr_overlay()
-                })
-                let st_mini_btn = v.style(ui.Style {
-                    bg: .Some(p.surface_subtle)
-                    hover_bg: .Some(p.sidebar_active)
-                    radius: 5.0
-                    pad: ui.Insets.xy(6.0, 3.5)
-                    animate: true
-                    transition: tr_micro()
-                })
-                let st_mini_del = v.style(ui.Style {
-                    bg: .Some(p.badge_excl_bg)
-                    hover_bg: .Some(p.badge_excl_bg)
-                    radius: 5.0
-                    pad: ui.Insets.xy(6.0, 3.5)
-                    animate: true
-                    transition: tr_micro()
-                })
-                let st_mini_txt = v.style(ui.Style { color: .Some(p.fg), font: font_section() })
-                let st_mini_del_txt = v.style(ui.Style { color: .Some(p.badge_excl_fg), font: font_section() })
                 let st_dots = v.style(ui.Style {
                     bg: .Some(ui.Color.clear())
                     hover_bg: .Some(p.sidebar_active)
@@ -1548,8 +1720,7 @@ priv fn draw_sidebar(s: AppState, p: Palette, mut v: ui.View<Msg>) {
                     let t = s.store.templates[i]
                     let is_act = s.active_title == t.name
                     let is_open = if s.tpl_menu_idx is .Some(mi) { mi == i } else { false }
-                    let is_ren = if s.tpl_rename_idx is .Some(ri) { ri == i } else { false }
-                    let row_st = if is_act { st_item_row_active } else { st_item_row }
+                    let row_st = if is_act || is_open { st_item_row_active } else { st_item_row }
                     let ic = template_icon_name(t.name)
                     let ic_col = template_icon_color(t.name, p)
                     v.row("tpl-$i", ui.Box { w: .Fill, justify: .SpaceBetween, align: .Center, style: row_st }) { mut v =>
@@ -1565,27 +1736,7 @@ priv fn draw_sidebar(s: AppState, p: Palette, mut v: ui.View<Msg>) {
                             v.text("tpl-tx-$i", t.name, st_item_txt)
                         }
                         draw_icon_btn("tpl-m-$i", "ellipsis", p.muted_fg, "", st_dots, st_count_txt, Msg.ToggleTemplateMenu { idx: i }, mut v)
-                    }
-                    if is_open {
-                        v.col("tpl-act-$i", ui.Box { w: .Fill, gap: 5.0, style: st_sub_card }) { mut v =>
-                            if is_ren {
-                                v.row("tpl-ren-r-$i", ui.Box { gap: 4.0, align: .Center }) { mut v =>
-                                    v.field("tpl-ren-in-$i", "", s.tpl_rename_input, ui.FieldSpec { h: .Fixed { pt: 26.0 }, style: st_field }) { move val =>
-                                        Msg.SetRenameTemplateInput { value: move val }
-                                    }
-                                    v.on_key(ui.KeyIn.Enter, ui.Mods {}, Msg.CommitRenameTemplate)
-                                    v.button_styled("tpl-ren-ok-$i", "Save", st_mini_btn, Msg.CommitRenameTemplate)
-                                }
-                            } else {
-                                v.row("tpl-act-r-$i", ui.Box { w: .Fill, justify: .SpaceBetween, align: .Center }) { mut v =>
-                                    v.row("tpl-act-l-$i", ui.Box { w: .Hug, gap: 4.0, align: .Center }) { mut v =>
-                                        draw_icon_btn("tpl-upd-$i", "arrow.triangle.2.circlepath", p.tint_blue, "Update", st_mini_btn, st_mini_txt, Msg.UpdateTemplate { idx: i }, mut v)
-                                        draw_icon_btn("tpl-rn-$i", "pencil", p.muted_fg, "Rename", st_mini_btn, st_mini_txt, Msg.StartRenameTemplate { idx: i }, mut v)
-                                    }
-                                    draw_icon_btn("tpl-del-$i", "trash", p.badge_excl_fg, "", st_mini_del, st_mini_del_txt, Msg.DeleteTemplate { idx: i }, mut v)
-                                }
-                            }
-                        }
+                        if v.hover_within(v.last_id()) { tip = "Edit, rename, or delete template" }
                     }
                 }
                 if s.show_save_template {
@@ -1601,36 +1752,6 @@ priv fn draw_sidebar(s: AppState, p: Palette, mut v: ui.View<Msg>) {
 
             // Tag Classes
             v.col("tc-sec", ui.Box { gap: 2.0 }) { mut v =>
-                let st_tc_card = v.style(ui.Style {
-                    bg: .Some(p.bg)
-                    border: .Some(p.border)
-                    border_w: 1.0
-                    radius: 7.0
-                    pad: ui.Insets.all(6.0)
-                    animate: true
-                    fade_enter: true
-                    fade_exit: true
-                    group_opacity: true
-                    transition: tr_overlay()
-                })
-                let st_tc_btn = v.style(ui.Style {
-                    bg: .Some(p.surface_subtle)
-                    hover_bg: .Some(p.sidebar_active)
-                    radius: 5.0
-                    pad: ui.Insets.xy(7.0, 3.5)
-                    animate: true
-                    transition: tr_micro()
-                })
-                let st_tc_del = v.style(ui.Style {
-                    bg: .Some(p.badge_excl_bg)
-                    hover_bg: .Some(p.badge_excl_bg)
-                    radius: 5.0
-                    pad: ui.Insets.xy(6.0, 3.5)
-                    animate: true
-                    transition: tr_micro()
-                })
-                let st_tc_txt = v.style(ui.Style { color: .Some(p.fg), font: font_section() })
-                let st_tc_del_txt = v.style(ui.Style { color: .Some(p.badge_excl_fg), font: font_section() })
                 let st_tc_dots = v.style(ui.Style {
                     bg: .Some(ui.Color.clear())
                     hover_bg: .Some(p.sidebar_active)
@@ -1661,21 +1782,7 @@ priv fn draw_sidebar(s: AppState, p: Palette, mut v: ui.View<Msg>) {
                         v.row("tc-r-$i", ui.Box { w: .Hug, gap: 4.0, align: .Center }) { mut v =>
                             v.text("tc-n-$i", "$n", st_count_txt)
                             draw_icon_btn("tc-m-$i", "ellipsis", p.muted_fg, "", st_tc_dots, st_count_txt, Msg.ToggleTagClassMenu { idx: i }, mut v)
-                        }
-                    }
-                    if is_editing {
-                        v.col("tc-ed-$i", ui.Box { w: .Fill, gap: 5.0, style: st_tc_card }) { mut v =>
-                            v.field("tc-edn-$i", "Name", s.tc_edit_name, ui.FieldSpec { h: .Fixed { pt: 26.0 }, style: st_field }) { move val =>
-                                Msg.SetEditTagClassName { value: move val }
-                            }
-                            v.field("tc-edt-$i", "Tags (a, b)", s.tc_edit_tags, ui.FieldSpec { h: .Fixed { pt: 26.0 }, style: st_field }) { move val =>
-                                Msg.SetEditTagClassTags { value: move val }
-                            }
-                            v.on_key(ui.KeyIn.Enter, ui.Mods {}, Msg.CommitEditTagClass)
-                            v.row("tc-ed-act-$i", ui.Box { w: .Fill, justify: .SpaceBetween, align: .Center }) { mut v =>
-                                draw_icon_btn("tc-eds-$i", "checkmark", p.tint_blue, "Save", st_tc_btn, st_tc_txt, Msg.CommitEditTagClass, mut v)
-                                draw_icon_btn("tc-edd-$i", "trash", p.badge_excl_fg, "", st_tc_del, st_tc_del_txt, Msg.DeleteTagClass { idx: i }, mut v)
-                            }
+                            if v.hover_within(v.last_id()) { tip = "Edit or delete tag class" }
                         }
                     }
                 }
@@ -1685,7 +1792,9 @@ priv fn draw_sidebar(s: AppState, p: Palette, mut v: ui.View<Msg>) {
                         v.row("atags-ctrls", ui.Box { w: .Hug, gap: 4.0, align: .Center }) { mut v =>
                             let mode_lbl = if s.tags_match_all { "All" } else { "Any" }
                             v.button_styled("tc-mode", mode_lbl, st_pill_off, Msg.ToggleTagsMatchAll)
+                            if v.is_hovered(v.last_id()) { tip = "Match any tag (OR) or all tags (AND)" }
                             v.button_styled("tc-clr", "×", st_ghost, Msg.ClearActiveTags)
+                            if v.is_hovered(v.last_id()) { tip = "Clear all active tags" }
                         }
                     }
                     v.row("active-tags-row", ui.Box { gap: 4.0, pad: ui.Insets.xy(4.0, 0.0) }) { mut v =>
@@ -1851,7 +1960,7 @@ priv fn draw_path_breadcrumb_bar(s: AppState, p: Palette, mut v: ui.View<Msg>) {
     }
 }
 
-priv fn draw_main_workspace(s: AppState, p: Palette, mut v: ui.View<Msg>) {
+priv fn draw_main_workspace(s: AppState, p: Palette, mut tip: str, mut v: ui.View<Msg>) {
     let st_left_pane = v.style(ui.Style {
         bg: .Some(p.surface_subtle)
         animate: true
@@ -1862,7 +1971,7 @@ priv fn draw_main_workspace(s: AppState, p: Palette, mut v: ui.View<Msg>) {
         scroll_fade_top: 10u8
     })
     v.col("workspace", ui.Box { w: .Fill, h: .Fill }) { mut v =>
-        draw_header(s, p, mut v)
+        draw_header(s, p, mut tip, mut v)
         draw_hline(p, "hdr-sep", mut v)
         if s.show_ai_bar {
             draw_ai_search_bar(s, p, mut v)
@@ -1874,7 +1983,7 @@ priv fn draw_main_workspace(s: AppState, p: Palette, mut v: ui.View<Msg>) {
                 v.scroll("left-filters", ui.Box { w: .Fixed { pt: s.left_filters_w }, h: .Fill, style: st_left_pane }) { mut v =>
                     draw_criteria_builder(s, p, mut v)
                     draw_hline(p, "lf-sep-1", mut v)
-                    let (tp, te) = draw_scopes_and_filter_bar(s, p, mut v)
+                    let (tp, te) = draw_scopes_and_filter_bar(s, p, mut tip, mut v)
                     tip_path = move tp
                     tip_excl = te
                     draw_hline(p, "lf-sep-2", mut v)
@@ -1886,7 +1995,7 @@ priv fn draw_main_workspace(s: AppState, p: Palette, mut v: ui.View<Msg>) {
                     draw_hline(p, "cr-sep", mut v)
                     v.stack("results-stack", ui.Box { w: .Fill, h: .Fill }) { mut v =>
                         v.col("results-col", ui.Box { w: .Fill, h: .Fill }) { mut v =>
-                            draw_results_area(s, p, mut v)
+                            draw_results_area(s, p, mut tip, mut v)
                             draw_path_breadcrumb_bar(s, p, mut v)
                         }
                         if !tip_path.is_empty() {
@@ -1901,11 +2010,11 @@ priv fn draw_main_workspace(s: AppState, p: Palette, mut v: ui.View<Msg>) {
         } else {
             draw_quick_search_bar(s, p, mut v)
             draw_criteria_builder(s, p, mut v)
-            let (tip_path, tip_excl) = draw_scopes_and_filter_bar(s, p, mut v)
+            let (tip_path, tip_excl) = draw_scopes_and_filter_bar(s, p, mut tip, mut v)
             draw_hline(p, "scope-sep", mut v)
             v.stack("results-stack", ui.Box { w: .Fill, h: .Fill }) { mut v =>
                 v.col("results-col", ui.Box { w: .Fill, h: .Fill }) { mut v =>
-                    draw_results_area(s, p, mut v)
+                    draw_results_area(s, p, mut tip, mut v)
                     draw_path_breadcrumb_bar(s, p, mut v)
                 }
                 if !tip_path.is_empty() {
@@ -1962,7 +2071,7 @@ priv fn draw_folder_tooltip_overlay(full_path: str, is_excl: bool, p: Palette, m
     }
 }
 
-priv fn draw_header(s: AppState, p: Palette, mut v: ui.View<Msg>) {
+priv fn draw_header(s: AppState, p: Palette, mut tip: str, mut v: ui.View<Msg>) {
     let st_hdr = v.style(ui.Style { pad: ui.Insets { left: 20.0, top: 24.0, right: 20.0, bottom: 0.0, specified: true } })
     let st_title = v.style(ui.Style { color: .Some(p.fg), font: font_title() })
     let st_count = v.style(ui.Style { bg: .Some(p.muted), color: .Some(p.muted_fg), radius: 999.0, pad: ui.Insets.xy(8.0, 2.5), font: font_section() })
@@ -1998,6 +2107,7 @@ priv fn draw_header(s: AppState, p: Palette, mut v: ui.View<Msg>) {
                 Msg.ToggleAiBar,
                 mut v,
             )
+            if v.hover_within(v.last_id()) { tip = "Describe a search in plain English" }
             draw_icon_btn(
                 "btn-layout",
                 if s.filters_on_left { "rectangle.topthird.inset.filled" } else { "sidebar.left" },
@@ -2008,6 +2118,7 @@ priv fn draw_header(s: AppState, p: Palette, mut v: ui.View<Msg>) {
                 Msg.ToggleFiltersLayout,
                 mut v,
             )
+            if v.hover_within(v.last_id()) { tip = if s.filters_on_left { "Move filters to top" } else { "Move filters to left column" } }
             v.button_styled("btn-pv-tog", if s.show_preview_pane { "Hide preview" } else { "Preview" }, st_ghost, Msg.TogglePreviewPane)
             v.button_styled("btn-clear", "Reset", st_ghost, Msg.ClearAll)
             v.button_styled("btn-search", "Search", st_primary, Msg.RunSearch)
@@ -2263,7 +2374,7 @@ priv fn draw_rule_row(group_id: u64, rule: CriterionRule, conn: str, p: Palette,
     }
 }
 
-priv fn draw_scopes_and_filter_bar(s: AppState, p: Palette, mut v: ui.View<Msg>) -> (str, bool) {
+priv fn draw_scopes_and_filter_bar(s: AppState, p: Palette, mut tip: str, mut v: ui.View<Msg>) -> (str, bool) {
     let st_wrap = v.style(ui.Style { pad: ui.Insets { left: 20.0, top: 4.0, right: 20.0, bottom: 10.0, specified: true } })
     let st_incl = v.style(style_pill_include(p))
     let st_excl = v.style(style_pill_exclude(p))
@@ -2304,6 +2415,7 @@ priv fn draw_scopes_and_filter_bar(s: AppState, p: Palette, mut v: ui.View<Msg>)
                     }
                 }
                 draw_icon_btn("sc-pick", "plus", p.tint_blue, "", st_add_icon, st_ghost_txt, Msg.PickScopeFolder, mut v)
+                if v.hover_within(v.last_id()) { tip = "Add folder to search" }
             }
 
             let pf_on = s.show_post_filter || !s.post_filter.pattern.is_empty()
@@ -2335,6 +2447,7 @@ priv fn draw_scopes_and_filter_bar(s: AppState, p: Palette, mut v: ui.View<Msg>)
                     }
                 }
                 draw_icon_btn("ex-pick", "plus", p.tint_red, "", st_add_icon, st_ghost_txt, Msg.PickExcludeFolder, mut v)
+                if v.hover_within(v.last_id()) { tip = "Add folder to exclude" }
             }
         }
 
@@ -2502,7 +2615,7 @@ priv fn draw_result_cell(item: SearchResult, col: TableColumn, home: str, p: Pal
     }
 }
 
-priv fn draw_results_area(s: AppState, p: Palette, mut v: ui.View<Msg>) {
+priv fn draw_results_area(s: AppState, p: Palette, mut tip: str, mut v: ui.View<Msg>) {
     let st_err = v.style(ui.Style { bg: .Some(p.badge_excl_bg), color: .Some(p.badge_excl_fg), pad: ui.Insets.xy(20.0, 10.0), font: font_small_medium() })
     let st_empty_wrap = v.style(ui.Style { pad: ui.Insets.all(40.0) })
     let st_empty_title = v.style(ui.Style { color: .Some(p.fg), font: font_medium() })
@@ -2595,6 +2708,7 @@ priv fn draw_results_area(s: AppState, p: Palette, mut v: ui.View<Msg>) {
             }
             v.col("th-c3", ui.Box { w: .Fixed { pt: 40.0 } }) { mut v => v.text("th-ext", "Type", st_th) }
             draw_icon_btn("th-cols", "slider.horizontal.3", if s.show_columns_menu { p.highlight_fg } else { p.muted_fg }, "", if s.show_columns_menu { st_th_btn_on } else { st_th_btn }, st_th, Msg.ToggleColumnsMenu, mut v)
+            if v.hover_within(v.last_id()) { tip = "Choose and reorder columns" }
         }
     } else {
         v.row("res-th", ui.Box { gap: 4.0, align: .Center, style: st_th_row }) { mut v =>
@@ -2642,6 +2756,7 @@ priv fn draw_results_area(s: AppState, p: Palette, mut v: ui.View<Msg>) {
                 }
             }
             draw_icon_btn("th-cols", "slider.horizontal.3", if s.show_columns_menu { p.highlight_fg } else { p.muted_fg }, "", if s.show_columns_menu { st_th_btn_on } else { st_th_btn }, st_th, Msg.ToggleColumnsMenu, mut v)
+            if v.hover_within(v.last_id()) { tip = "Choose and reorder columns" }
         }
     }
     draw_hline(p, "res-th-sep", mut v)
@@ -2726,7 +2841,7 @@ priv fn draw_fact_row(key: str, symbol: str, label: str, val: str, p: Palette, m
     }
 }
 
-priv fn draw_preview_pane(s: AppState, p: Palette, mut v: ui.View<Msg>) {
+priv fn draw_preview_pane(s: AppState, p: Palette, mut tip: str, mut v: ui.View<Msg>) {
     let st_wrap = v.style(ui.Style { bg: .Some(p.sidebar), animate: true, fade_enter: true, fade_exit: true, transition: tr_layout() })
     let st_pv_hdr = v.style(ui.Style { pad: ui.Insets { left: 16.0, top: 24.0, right: 14.0, bottom: 0.0, specified: true } })
     let st_pv_body = v.style(ui.Style { pad: ui.Insets.xy(16.0, 12.0) })
@@ -2803,7 +2918,9 @@ priv fn draw_preview_pane(s: AppState, p: Palette, mut v: ui.View<Msg>) {
                     }
                     v.row("pv-act-r", ui.Box { w: .Hug, gap: 5.0, align: .Center }) { mut v =>
                         draw_icon_btn("pv-sdir", "folder.badge.plus", p.tint_blue, "", st_pv_btn, st_btn_txt, Msg.SearchInRowFolder { idx: i }, mut v)
+                        if v.hover_within(v.last_id()) { tip = "Search only this file's folder" }
                         draw_icon_btn("pv-trash", "trash", p.badge_excl_fg, "", st_pv_del, st_btn_txt, Msg.TrashRowFile { idx: i }, mut v)
+                        if v.hover_within(v.last_id()) { tip = "Move file to Trash" }
                     }
                 }
 

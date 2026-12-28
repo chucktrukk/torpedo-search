@@ -82,6 +82,9 @@ priv fn render_screenshot(mode: str, out_path: str) -> u8 needs { MdBridge, std.
         st.root_group.subgroups[0].rules[1] = CriterionRule { id: sub_r2, field: .Extension, op: .Is, value: "md" }
         st.search_scopes = ["~/Sites/torpedo-search", "~/Sites/houdahspot-re"]
         recompute_query_preview(mut st)
+    } else if mode == "pop" {
+        let _ = reduce_pure(mut st, move Msg.ApplyTemplate { idx: 1u64 })
+        st.tpl_menu_idx = .Some(1u64)
     } else if mode == "cols" {
         let _ = reduce_pure(mut st, move Msg.ApplyTemplate { idx: 1u64 })
         st.show_columns_menu = true
