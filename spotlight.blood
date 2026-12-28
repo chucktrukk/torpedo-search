@@ -12,6 +12,78 @@ pub extern service MdBridge {
     fn preview_poll(gen: u64, mut out_buf: [u8], mut done: [u8]) -> u64 = "ts_preview_poll"
     fn pick_folder_start(prompt: [u8]) -> u64 = "ts_pick_folder_start"
     fn pick_folder_poll(gen: u64, mut out_buf: [u8], mut done: [u8]) -> u64 = "ts_pick_folder_poll"
+    fn thumb_start(path: [u8], max_w: u32, max_h: u32) -> u64 = "ts_thumb_start"
+    fn thumb_poll(gen: u64, mut out_rgba: [u8], mut meta: [u64]) -> u64 = "ts_thumb_poll"
+}
+
+pub fn start_thumb_async(path: str, max_w: u32, max_h: u32) -> u64 needs { MdBridge } {
+    let pb = std.bytes.of_str(path)
+    MdBridge.thumb_start(pb.view_of(), max_w, max_h)
+}
+
+pub struct ThumbPoll {
+    pub done: bool
+    pub w: u64
+    pub h: u64
+    pub rgba: Vec<u8>
+}
+
+pub fn poll_thumb_async(gen: u64) -> ThumbPoll needs { MdBridge } {
+    if gen == 0u64 {
+        return ThumbPoll { done: true, w: 0u64, h: 0u64, rgba: [] }
+    }
+    let cap: u64 = 680u64 * 520u64 * 4u64
+    let buf = Vec.filled<u8>(cap, 0u8)
+    let meta = Vec.filled<u64>(4u64, 0u64)
+    let buf_sl = buf.items.slice_mut(0u64, cap)
+    let meta_sl = meta.items.slice_mut(0u64, 4u64)
+    let n = MdBridge.thumb_poll(gen, mut buf_sl, mut meta_sl)
+    let done = meta[0] != 0u64
+    let w = meta[1]
+    let h = meta[2]
+    if !done || n == 0u64 || w == 0u64 || h == 0u64 {
+        return ThumbPoll { done: done, w: 0u64, h: 0u64, rgba: [] }
+    }
+    ThumbPoll { done: true, w: w, h: h, rgba: buf.slice(0u64, n) }
+}
+
+pub fn is_visual_preview_ext(ext: str) -> bool {
+    match ext {
+        "pdf" => true
+        "png" => true
+        "jpg" => true
+        "jpeg" => true
+        "heic" => true
+        "webp" => true
+        "gif" => true
+        "tif" => true
+        "tiff" => true
+        "bmp" => true
+        _ => false
+    }
+}
+
+pub fn open_quick_look(path: str) needs { std.sys.Process } {
+    let escaped = path.replace("'", "'\\''")
+    let cmd = std.sys.command("/bin/sh")
+    cmd.args.push("-c")
+    cmd.args.push("/usr/bin/qlmanage -p '$escaped' >/dev/null 2>&1 &")
+    let _: Option<std.sys.Output> = try std.sys.Process.run(cmd)
+}
+
+pub fn copy_file_to_finder_clipboard(path: str) needs { std.sys.Process } {
+    let escaped = path.replace("\"", "\\\"")
+    let cmd = std.sys.command("/usr/bin/osascript")
+    cmd.args.push("-e")
+    cmd.args.push("set the clipboard to (POSIX file \"$escaped\")")
+    let _: Option<std.sys.Output> = try std.sys.Process.run(cmd)
+}
+
+pub fn trash_file(path: str) -> bool needs { std.sys.Process } {
+    let cmd = std.sys.command("/usr/bin/trash")
+    cmd.args.push(path.clone())
+    let res: Option<std.sys.Output> = try std.sys.Process.run(cmd)
+    res.is_some()
 }
 
 pub fn start_folder_picker(prompt: str) -> u64 needs { MdBridge } {

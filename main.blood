@@ -1,9 +1,8 @@
 namespace torpedo_search;
 
 // Entry point for Torpedo Search.
-// Supports:
-//   --bench                    benchmark all 5 starter templates live against CoreServices MDQuery
-//   --shot <light|dark|groups> <out.png>  headless Metal screenshot verification
+// Uses ui.Window.open + RunDriver so the app can upload live QuickLook/PDF/Image RGBA
+// thumbnails directly to the Metal GPU via `sh.replace_image`.
 
 priv fn run_cli_benchmark() -> u8 needs { MdBridge, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
     let home = std.sys.Env.var("HOME") ?? ""
@@ -31,6 +30,30 @@ priv fn run_cli_benchmark() -> u8 needs { MdBridge, std.sys.Env, std.sys.Fs, std
     0u8
 }
 
+priv fn load_thumb_sync(mut st: AppState, mut sh: ui.Window, path: str) needs { MdBridge, std.sys.Process, ui.WindowHost } {
+    let tgen = start_thumb_async(path, 680u32, 480u32)
+    if tgen == 0u64 { return }
+    for _ in 0..40 {
+        let tp = poll_thumb_async(tgen)
+        if tp.done {
+            if tp.w > 0u64 && tp.h > 0u64 && !tp.rgba.is_empty() {
+                st.thumb_img_id = sh.replace_image(st.thumb_img_id, tp.rgba.view_of(), tp.w, tp.h)
+                let fw = tp.w.to_f32()
+                let fh = tp.h.to_f32()
+                let sx = 344.0 / fw
+                let sy = 240.0 / fh
+                let sc = if sx < sy { sx } else { sy }
+                st.thumb_w = fw * sc
+                st.thumb_h = fh * sc
+            }
+            return
+        }
+        let sleep_cmd = std.sys.command("/bin/sleep")
+        sleep_cmd.args.push("0.04")
+        let _: Option<std.sys.Output> = try std.sys.Process.run(sleep_cmd)
+    }
+}
+
 priv fn render_screenshot(mode: str, out_path: str) -> u8 needs { MdBridge, std.sys.Env, std.sys.Fs, std.sys.Process, ui.WindowHost } {
     let store = load_store()
     let st = initial_state(move store)
@@ -40,6 +63,8 @@ priv fn render_screenshot(mode: str, out_path: str) -> u8 needs { MdBridge, std.
         st.dark = true
     }
     if mode == "pdf" {
+        let _ = reduce_pure(mut st, move Msg.ApplyTemplate { idx: 1u64 })
+    } else if mode == "menu" {
         let _ = reduce_pure(mut st, move Msg.ApplyTemplate { idx: 1u64 })
     } else if mode == "groups" {
         st.active_title = "Q4 Docs & Notes"
@@ -72,26 +97,33 @@ priv fn render_screenshot(mode: str, out_path: str) -> u8 needs { MdBridge, std.
     ) catch { _ => (Vec.new<SearchResult>(), 0u64, true) }
     st.has_searched = true
     st.results = move items
-    if !st.results.is_empty() {
-        st.selected_idx = .Some(0u64)
-        let (pv, pgen) = begin_file_preview(st.results[0].path, st.highlight_terms)
-        if pgen != 0u64 {
-            // Wait briefly in screenshot mode so PDF/binary text preview populates cleanly
-            for _ in 0..40 {
-                let done = poll_file_preview(pgen, mut pv, st.highlight_terms)
-                if done { break }
-                let sleep_cmd = std.sys.command("/bin/sleep")
-                sleep_cmd.args.push("0.05")
-                let _: Option<std.sys.Output> = try std.sys.Process.run(sleep_cmd)
-            }
-        }
-        st.preview = .Some(move pv)
-    }
 
     let theme = if st.dark { ui.tokens.Theme.Dark } else { ui.tokens.Theme.Light }
     let sh = ui.Window.open(1280.0, 820.0, "Torpedo Search", theme, ui.SurfaceMode.Headless {})
     if !sh.is_open() { return 2u8 }
     defer sh.close()
+
+    if !st.results.is_empty() {
+        st.selected_idx = .Some(0u64)
+        st.preview_visual_tab = is_visual_preview_ext(st.results[0].ext)
+        if mode == "menu" {
+            st.row_menu_idx = .Some(0u64)
+        }
+        let (pv, pgen) = begin_file_preview(st.results[0].path, st.highlight_terms)
+        if pgen != 0u64 {
+            for _ in 0..30 {
+                let done = poll_file_preview(pgen, mut pv, st.highlight_terms)
+                if done { break }
+                let sleep_cmd = std.sys.command("/bin/sleep")
+                sleep_cmd.args.push("0.04")
+                let _: Option<std.sys.Output> = try std.sys.Process.run(sleep_cmd)
+            }
+        }
+        st.preview = .Some(move pv)
+        if is_visual_preview_ext(st.results[0].ext) {
+            load_thumb_sync(mut st, mut sh, st.results[0].path)
+        }
+    }
 
     let scene = ui.Scene.open<Msg>(4096u64, 1280.0, 820.0)
     let fk = ui.Scene.step_host_with(mut scene, st, mut sh) { state, mut v => draw_app(state, mut v) }
@@ -116,7 +148,6 @@ pub fn main() -> u8 {
             let store = load_store()
             let state = initial_state(move store)
             state.home_dir = std.sys.Env.var("HOME") ?? ""
-            // Populate initial Recent Files fast (capped at 400ms), then all template switches run 100% async
             let (init_items, _, _) = run_spotlight_sync_for_cli(
                 state.compiled_query,
                 state.search_scopes,
@@ -128,21 +159,51 @@ pub fn main() -> u8 {
             ) catch { _ => (Vec.new<SearchResult>(), 0u64, false) }
             state.has_searched = true
             state.results = move init_items
-            if !state.results.is_empty() {
-                state.selected_idx = .Some(0u64)
-                let (pv, _) = begin_file_preview(state.results[0].path, state.highlight_terms)
-                state.preview = .Some(move pv)
-            }
 
             provide { ui.WindowHost } {
-                ui.app.run(
-                    "Torpedo Search",
+                let sh = ui.Window.open(
                     1280.0,
                     820.0,
-                    move state,
-                    |s, mut v| draw_app(s, mut v),
-                    |mut s, move msg, mut cmds| handle_event(mut s, move msg, mut cmds),
+                    "Torpedo Search",
+                    ui.tokens.Theme.Light,
+                    ui.SurfaceMode.Standard { min_w_pt: 900.0, min_h_pt: 560.0 },
                 )
+                if !sh.is_open() { return 2u8 }
+                defer sh.close()
+
+                if !state.results.is_empty() {
+                    state.selected_idx = .Some(0u64)
+                    state.preview_visual_tab = is_visual_preview_ext(state.results[0].ext)
+                    let (pv, _) = begin_file_preview(state.results[0].path, state.highlight_terms)
+                    state.preview = .Some(move pv)
+                    if is_visual_preview_ext(state.results[0].ext) {
+                        load_thumb_sync(mut state, mut sh, state.results[0].path)
+                    }
+                }
+
+                let w = ui.Scene.open<Msg>(4096u64, 1280.0, 820.0)
+                let (drv, pump) = ui.engine.RunDriver.begin(mut sh, mut w, 16u64)
+                let clean = false
+                defer { if !clean { drv.abort(mut w) } }
+                loop {
+                    match move pump {
+                        .Done => break
+                        .Draw => {
+                            draw_app(state, mut w.draft)
+                            let (next_d, next_p) = ui.engine.RunDriver.after_draw(move drv, mut sh, mut w, 16u64)
+                            drv = move next_d
+                            pump = move next_p
+                        }
+                        .On { msg } => {
+                            let sink = ui.dispatch_prepare(mut w)
+                            handle_event(mut state, move msg, mut sink, mut sh)
+                            ui.dispatch_commit(mut w, move sink)
+                            pump = .Draw
+                        }
+                    }
+                }
+                clean = true
+                0u8
             }
         }
     }

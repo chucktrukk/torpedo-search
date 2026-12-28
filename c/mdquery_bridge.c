@@ -2,7 +2,9 @@
 // Runs Spotlight MDQuery on a background dispatch queue with streaming batches
 // and instant cancellation, so the Blood Metal UI thread never blocks.
 
+#include <CoreGraphics/CoreGraphics.h>
 #include <CoreServices/CoreServices.h>
+#include <ImageIO/ImageIO.h>
 #include <dispatch/dispatch.h>
 #include <pthread.h>
 #include <stdint.h>
@@ -601,6 +603,223 @@ uint64_t ts_pick_folder_poll(uint64_t gen, uint8_t *out_buf, size_t out_cap, uin
         memcpy(out_buf, g_pick.path, copied);
     }
     pthread_mutex_unlock(&g_pick.mu);
+    return copied;
+}
+
+// ---------- ASYNC QUICKLOOK / PDF / IMAGE THUMBNAIL RENDERER (RGBA8) ----------
+
+typedef struct {
+    pthread_mutex_t mu;
+    uint64_t gen;
+    int done;
+    uint32_t w;
+    uint32_t h;
+    uint8_t *rgba;
+    size_t rgba_len;
+    dispatch_queue_t queue;
+} ThumbHub;
+
+static ThumbHub g_thumb = {
+    .mu = PTHREAD_MUTEX_INITIALIZER,
+    .gen = 0,
+    .done = 1,
+    .w = 0,
+    .h = 0,
+    .rgba = NULL,
+    .rgba_len = 0,
+    .queue = NULL,
+};
+
+static int has_ci_suffix(const char *s, const char *suf) {
+    size_t sl = strlen(s), sufl = strlen(suf);
+    if (sl < sufl) return 0;
+    return strcasecmp(s + sl - sufl, suf) == 0;
+}
+
+static uint8_t *render_cgimage_rgba(CGImageRef img, uint32_t max_w, uint32_t max_h, uint32_t *out_w, uint32_t *out_h) {
+    if (!img) return NULL;
+    size_t iw = CGImageGetWidth(img);
+    size_t ih = CGImageGetHeight(img);
+    if (iw == 0 || ih == 0) return NULL;
+
+    double sx = (double)max_w / (double)iw;
+    double sy = (double)max_h / (double)ih;
+    double sc = sx < sy ? sx : sy;
+    if (sc > 1.0) sc = 1.0;
+
+    uint32_t tw = (uint32_t)(iw * sc);
+    uint32_t th = (uint32_t)(ih * sc);
+    if (tw < 1) tw = 1;
+    if (th < 1) th = 1;
+
+    size_t bytes = (size_t)tw * (size_t)th * 4;
+    uint8_t *buf = (uint8_t *)calloc(1, bytes);
+    if (!buf) return NULL;
+
+    CGColorSpaceRef cs = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+    CGContextRef ctx = CGBitmapContextCreate(
+        buf, tw, th, 8, tw * 4, cs,
+        kCGImageAlphaPremultipliedLast | kCGBitmapByteOrder32Big
+    );
+    CGColorSpaceRelease(cs);
+    if (!ctx) { free(buf); return NULL; }
+
+    CGContextSetRGBFillColor(ctx, 1.0, 1.0, 1.0, 1.0);
+    CGContextFillRect(ctx, CGRectMake(0, 0, tw, th));
+    CGContextSetInterpolationQuality(ctx, kCGInterpolationHigh);
+    CGContextDrawImage(ctx, CGRectMake(0, 0, tw, th), img);
+    CGContextRelease(ctx);
+
+    *out_w = tw;
+    *out_h = th;
+    return buf;
+}
+
+static uint8_t *render_pdf_page1_rgba(CFURLRef url, uint32_t max_w, uint32_t max_h, uint32_t *out_w, uint32_t *out_h) {
+    CGPDFDocumentRef doc = CGPDFDocumentCreateWithURL(url);
+    if (!doc) return NULL;
+    CGPDFPageRef page = CGPDFDocumentGetPage(doc, 1);
+    if (!page) { CGPDFDocumentRelease(doc); return NULL; }
+
+    CGRect box = CGPDFPageGetBoxRect(page, kCGPDFCropBox);
+    if (box.size.width <= 0 || box.size.height <= 0) {
+        box = CGPDFPageGetBoxRect(page, kCGPDFMediaBox);
+    }
+    if (box.size.width <= 0 || box.size.height <= 0) {
+        CGPDFDocumentRelease(doc);
+        return NULL;
+    }
+
+    double sx = (double)max_w / box.size.width;
+    double sy = (double)max_h / box.size.height;
+    double sc = sx < sy ? sx : sy;
+    uint32_t tw = (uint32_t)(box.size.width * sc);
+    uint32_t th = (uint32_t)(box.size.height * sc);
+    if (tw < 1) tw = 1;
+    if (th < 1) th = 1;
+
+    size_t bytes = (size_t)tw * (size_t)th * 4;
+    uint8_t *buf = (uint8_t *)calloc(1, bytes);
+    if (!buf) { CGPDFDocumentRelease(doc); return NULL; }
+
+    CGColorSpaceRef cs = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+    CGContextRef ctx = CGBitmapContextCreate(
+        buf, tw, th, 8, tw * 4, cs,
+        kCGImageAlphaPremultipliedLast | kCGBitmapByteOrder32Big
+    );
+    CGColorSpaceRelease(cs);
+    if (!ctx) { free(buf); CGPDFDocumentRelease(doc); return NULL; }
+
+    CGContextSetRGBFillColor(ctx, 1.0, 1.0, 1.0, 1.0);
+    CGContextFillRect(ctx, CGRectMake(0, 0, tw, th));
+    CGContextScaleCTM(ctx, sc, sc);
+    CGContextTranslateCTM(ctx, -box.origin.x, -box.origin.y);
+    CGContextDrawPDFPage(ctx, page);
+    CGContextRelease(ctx);
+    CGPDFDocumentRelease(doc);
+
+    *out_w = tw;
+    *out_h = th;
+    return buf;
+}
+
+uint64_t ts_thumb_start(const uint8_t *path_ptr, size_t path_len, uint32_t max_w, uint32_t max_h) {
+    if (!g_thumb.queue) {
+        g_thumb.queue = dispatch_queue_create("com.torpedo.thumb", DISPATCH_QUEUE_SERIAL);
+    }
+    char *pcopy = (char *)malloc(path_len + 1);
+    if (!pcopy) return 0;
+    memcpy(pcopy, path_ptr, path_len);
+    pcopy[path_len] = '\0';
+
+    pthread_mutex_lock(&g_thumb.mu);
+    uint64_t gen = ++g_thumb.gen;
+    g_thumb.done = 0;
+    g_thumb.w = 0;
+    g_thumb.h = 0;
+    free(g_thumb.rgba);
+    g_thumb.rgba = NULL;
+    g_thumb.rgba_len = 0;
+    pthread_mutex_unlock(&g_thumb.mu);
+
+    dispatch_async(g_thumb.queue, ^{
+        pthread_mutex_lock(&g_thumb.mu);
+        if (g_thumb.gen != gen) {
+            pthread_mutex_unlock(&g_thumb.mu);
+            free(pcopy);
+            return;
+        }
+        pthread_mutex_unlock(&g_thumb.mu);
+
+        uint32_t tw = 0, th = 0;
+        uint8_t *rgba = NULL;
+
+        CFURLRef url = CFURLCreateFromFileSystemRepresentation(kCFAllocatorDefault, (const UInt8 *)pcopy, (CFIndex)strlen(pcopy), false);
+        if (url) {
+            if (has_ci_suffix(pcopy, ".pdf")) {
+                rgba = render_pdf_page1_rgba(url, max_w, max_h, &tw, &th);
+            } else {
+                CGImageSourceRef src = CGImageSourceCreateWithURL(url, NULL);
+                if (src && CGImageSourceGetCount(src) > 0) {
+                    CFNumberRef max_px = CFNumberCreate(kCFAllocatorDefault, kCFNumberIntType, &max_w);
+                    const void *keys[3] = {
+                        kCGImageSourceCreateThumbnailFromImageAlways,
+                        kCGImageSourceCreateThumbnailWithTransform,
+                        kCGImageSourceThumbnailMaxPixelSize
+                    };
+                    const void *vals[3] = { kCFBooleanTrue, kCFBooleanTrue, max_px };
+                    CFDictionaryRef opts = CFDictionaryCreate(kCFAllocatorDefault, keys, vals, 3, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
+                    CGImageRef img = CGImageSourceCreateThumbnailAtIndex(src, 0, opts);
+                    if (img) {
+                        rgba = render_cgimage_rgba(img, max_w, max_h, &tw, &th);
+                        CGImageRelease(img);
+                    }
+                    CFRelease(opts);
+                    CFRelease(max_px);
+                }
+                if (src) CFRelease(src);
+            }
+            CFRelease(url);
+        }
+        free(pcopy);
+
+        pthread_mutex_lock(&g_thumb.mu);
+        if (g_thumb.gen == gen) {
+            free(g_thumb.rgba);
+            g_thumb.rgba = rgba;
+            g_thumb.rgba_len = rgba ? ((size_t)tw * (size_t)th * 4) : 0;
+            g_thumb.w = tw;
+            g_thumb.h = th;
+            g_thumb.done = 1;
+        } else {
+            free(rgba);
+        }
+        pthread_mutex_unlock(&g_thumb.mu);
+    });
+
+    return gen;
+}
+
+// meta_out[0] = done (0/1), meta_out[1] = width, meta_out[2] = height
+uint64_t ts_thumb_poll(uint64_t gen, uint8_t *out_rgba, size_t out_cap, uint64_t *meta_out, size_t meta_len) {
+    uint64_t copied = 0;
+    if (meta_len >= 3) { meta_out[0] = 0; meta_out[1] = 0; meta_out[2] = 0; }
+    pthread_mutex_lock(&g_thumb.mu);
+    if (g_thumb.gen != gen) {
+        if (meta_len >= 3) meta_out[0] = 1;
+        pthread_mutex_unlock(&g_thumb.mu);
+        return 0;
+    }
+    if (meta_len >= 3) {
+        meta_out[0] = (uint64_t)g_thumb.done;
+        meta_out[1] = (uint64_t)g_thumb.w;
+        meta_out[2] = (uint64_t)g_thumb.h;
+    }
+    if (g_thumb.done && g_thumb.rgba && g_thumb.rgba_len > 0 && out_rgba && out_cap >= g_thumb.rgba_len) {
+        memcpy(out_rgba, g_thumb.rgba, g_thumb.rgba_len);
+        copied = g_thumb.rgba_len;
+    }
+    pthread_mutex_unlock(&g_thumb.mu);
     return copied;
 }
 

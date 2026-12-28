@@ -54,8 +54,17 @@ pub enum Msg {
     // Results & preview
     PollSearch
     PollPreview
+    PollThumb
     TogglePreviewPane
+    SetPreviewTabVisual { visual: bool }
+    QuickLookSelected
     CopySelectedPath
+    CopySelectedFile
+    SearchInRowFolder { idx: u64 }
+    SkipRowFolder { idx: u64 }
+    TrashRowFile { idx: u64 }
+    ToggleRowMenu { idx: u64 }
+    CloseRowMenu
     SelectResult { idx: u64 }
     ClosePreview
     OpenSelectedFile
@@ -71,7 +80,13 @@ pub struct AppState {
     pub show_exclude_editor: bool = false
     pub show_post_filter: bool = false
     pub show_preview_pane: bool = true
+    pub preview_visual_tab: bool = true
     pub preview_gen: u64 = 0u64
+    pub thumb_gen: u64 = 0u64
+    pub thumb_img_id: ui.ImageId = ui.ImageId.none()
+    pub thumb_w: f32 = 0.0
+    pub thumb_h: f32 = 0.0
+    pub row_menu_idx: Option<u64> = .None
     pub picker_gen: u64 = 0u64
     pub picker_is_exclude: bool = false
     pub copied_notice: bool = false
@@ -588,19 +603,80 @@ pub fn reduce_pure(mut s: AppState, move msg: Msg) -> u8 {
         }
         .PollSearch => 6u8
         .PollPreview => 7u8
+        .PollThumb => 11u8
         .TogglePreviewPane => {
             s.show_preview_pane = !s.show_preview_pane
             0u8
         }
+        .SetPreviewTabVisual { visual } => {
+            s.preview_visual_tab = visual
+            0u8
+        }
+        .QuickLookSelected => 12u8
         .CopySelectedPath => {
             s.copied_notice = true
+            s.row_menu_idx = .None
             8u8
         }
+        .CopySelectedFile => {
+            s.status_notice = "Copied file"
+            s.row_menu_idx = .None
+            13u8
+        }
+        .SearchInRowFolder { idx } => {
+            s.row_menu_idx = .None
+            if idx < s.results.len() {
+                let dir = shorten_home(s.results[idx].parent_dir, s.home_dir)
+                s.search_scopes = [move dir]
+                recompute_query_preview(mut s)
+                return 1u8
+            }
+            0u8
+        }
+        .SkipRowFolder { idx } => {
+            s.row_menu_idx = .None
+            if idx < s.results.len() {
+                let dir = shorten_home(s.results[idx].parent_dir, s.home_dir)
+                if !s.exclude_paths.contains(dir) {
+                    s.exclude_paths.push(move dir)
+                }
+                recompute_query_preview(mut s)
+                return 1u8
+            }
+            0u8
+        }
+        .TrashRowFile { idx } => {
+            s.row_menu_idx = .None
+            if idx < s.results.len() {
+                s.selected_idx = .Some(idx)
+                return 14u8
+            }
+            0u8
+        }
+        .ToggleRowMenu { idx } => {
+            if s.row_menu_idx is .Some(cur) && cur == idx {
+                s.row_menu_idx = .None
+            } else {
+                s.row_menu_idx = .Some(idx)
+                if idx < s.results.len() {
+                    s.selected_idx = .Some(idx)
+                    s.show_preview_pane = true
+                    return 3u8
+                }
+            }
+            0u8
+        }
+        .CloseRowMenu => {
+            s.row_menu_idx = .None
+            0u8
+        }
         .SelectResult { idx } => {
+            s.row_menu_idx = .None
             if idx < s.results.len() {
                 s.selected_idx = .Some(idx)
                 s.show_preview_pane = true
                 s.copied_notice = false
+                s.preview_visual_tab = is_visual_preview_ext(s.results[idx].ext)
                 return 3u8
             }
             0u8
@@ -614,13 +690,16 @@ pub fn reduce_pure(mut s: AppState, move msg: Msg) -> u8 {
     }
 }
 
-pub fn handle_event(mut s: AppState, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { MdBridge, std.sys.Env, std.sys.Fs, std.sys.Process } {
+pub fn handle_event(mut s: AppState, move msg: Msg, mut cmds: ui.Cmds<Msg>, mut sh: ui.Window) needs { MdBridge, std.sys.Env, std.sys.Fs, std.sys.Process, ui.WindowHost } {
     let effect = reduce_pure(mut s, move msg)
     if effect == 1u8 {
         s.has_searched = true
         s.error_message = ""
         s.selected_idx = .None
         s.preview = .None
+        s.thumb_w = 0.0
+        s.thumb_h = 0.0
+        s.row_menu_idx = .None
         if s.compiled_query.is_empty() {
             MdBridge.stop()
             s.searching = false
@@ -659,11 +738,20 @@ pub fn handle_event(mut s: AppState, move msg: Msg, mut cmds: ui.Cmds<Msg>) need
             s.results = move po.results
             if s.selected_idx is .None && !s.results.is_empty() {
                 s.selected_idx = .Some(0u64)
+                s.preview_visual_tab = is_visual_preview_ext(s.results[0].ext)
                 let (pv, pgen) = begin_file_preview(s.results[0].path, s.highlight_terms)
                 s.preview = .Some(move pv)
                 s.preview_gen = pgen
                 if pgen != 0u64 {
                     cmds.after(std.time.millis(35i64), Msg.PollPreview)
+                }
+                s.thumb_w = 0.0
+                s.thumb_h = 0.0
+                if is_visual_preview_ext(s.results[0].ext) {
+                    s.thumb_gen = start_thumb_async(s.results[0].path, 680u32, 480u32)
+                    if s.thumb_gen != 0u64 {
+                        cmds.after(std.time.millis(35i64), Msg.PollThumb)
+                    }
                 }
             }
         }
@@ -682,6 +770,16 @@ pub fn handle_event(mut s: AppState, move msg: Msg, mut cmds: ui.Cmds<Msg>) need
             if pgen != 0u64 {
                 cmds.after(std.time.millis(35i64), Msg.PollPreview)
             }
+            s.thumb_w = 0.0
+            s.thumb_h = 0.0
+            if is_visual_preview_ext(s.results[i].ext) {
+                s.thumb_gen = start_thumb_async(s.results[i].path, 680u32, 480u32)
+                if s.thumb_gen != 0u64 {
+                    cmds.after(std.time.millis(35i64), Msg.PollThumb)
+                }
+            } else {
+                s.thumb_gen = 0u64
+            }
         }
     } else if effect == 7u8 {
         if s.preview_gen == 0u64 { return }
@@ -695,9 +793,53 @@ pub fn handle_event(mut s: AppState, move msg: Msg, mut cmds: ui.Cmds<Msg>) need
                 cmds.after(std.time.millis(50i64), Msg.PollPreview)
             }
         }
+    } else if effect == 11u8 {
+        if s.thumb_gen == 0u64 { return }
+        let tp = poll_thumb_async(s.thumb_gen)
+        if !tp.done {
+            cmds.after(std.time.millis(40i64), Msg.PollThumb)
+            return
+        }
+        s.thumb_gen = 0u64
+        if tp.w > 0u64 && tp.h > 0u64 && !tp.rgba.is_empty() {
+            s.thumb_img_id = sh.replace_image(s.thumb_img_id, tp.rgba.view_of(), tp.w, tp.h)
+            let max_disp_w: f32 = 344.0
+            let max_disp_h: f32 = 240.0
+            let fw = tp.w.to_f32()
+            let fh = tp.h.to_f32()
+            let sx = max_disp_w / fw
+            let sy = max_disp_h / fh
+            let sc = if sx < sy { sx } else { sy }
+            s.thumb_w = fw * sc
+            s.thumb_h = fh * sc
+        }
     } else if effect == 8u8 {
         if s.selected_idx is .Some(i) && i < s.results.len() {
             copy_to_clipboard(s.results[i].path)
+        }
+    } else if effect == 12u8 {
+        if s.selected_idx is .Some(i) && i < s.results.len() {
+            open_quick_look(s.results[i].path)
+        }
+    } else if effect == 13u8 {
+        if s.selected_idx is .Some(i) && i < s.results.len() {
+            copy_file_to_finder_clipboard(s.results[i].path)
+        }
+    } else if effect == 14u8 {
+        if s.selected_idx is .Some(i) && i < s.results.len() {
+            let ok = trash_file(s.results[i].path)
+            if ok {
+                let next_res: Vec<SearchResult> = []
+                for k in 0..s.results.len() {
+                    if k != i { next_res.push(s.results[k].clone()) }
+                }
+                s.results = move next_res
+                s.selected_idx = .None
+                s.preview = .None
+                s.thumb_w = 0.0
+                s.thumb_h = 0.0
+                s.status_notice = "Moved to Trash"
+            }
         }
     } else if effect == 9u8 {
         let prompt = if s.picker_is_exclude { "Choose folder to skip" } else { "Choose folder to search" }
@@ -1131,22 +1273,29 @@ priv fn draw_scopes_and_filter_bar(s: AppState, p: Palette, mut v: ui.View<Msg>)
     let st_ghost = v.style(style_btn_ghost(p, p.bg))
     let st_active = v.style(style_pill_active(p))
 
+    let st_vsep = v.style(ui.Style { bg: .Some(p.border) })
     v.col("scopes-wrap", ui.Box { gap: 8.0, style: st_wrap }) { mut v =>
         v.row("scope-row", ui.Box { justify: .SpaceBetween, align: .Center }) { mut v =>
-            v.row("scope-left", ui.Box { w: .Hug, gap: 6.0, align: .Center }) { mut v =>
-                v.text("scope-lbl", "Search in", st_sec)
-                for i in 0..s.search_scopes.len() {
-                    let lbl = human_folder_label(s.search_scopes[i])
-                    v.button_styled("sc-$i", "$lbl ×", st_scope, Msg.RemoveScope { idx: i })
+            v.row("scope-left", ui.Box { w: .Hug, gap: 14.0, align: .Center }) { mut v =>
+                v.row("scope-in-grp", ui.Box { w: .Hug, gap: 6.0, align: .Center }) { mut v =>
+                    v.text("scope-lbl", "Search in", st_sec)
+                    for i in 0..s.search_scopes.len() {
+                        let lbl = human_folder_label(s.search_scopes[i])
+                        v.button_styled("sc-$i", "$lbl ×", st_scope, Msg.RemoveScope { idx: i })
+                    }
+                    v.button_styled("sc-pick", "+ Folder", st_ghost, Msg.PickScopeFolder)
                 }
-                v.button_styled("sc-pick", "+ Folder", st_ghost, Msg.PickScopeFolder)
 
-                v.text("excl-lbl", "Skip", st_sec)
-                for i in 0..s.exclude_paths.len() {
-                    let lbl = human_folder_label(s.exclude_paths[i])
-                    v.button_styled("ex-$i", "$lbl ×", st_excl, Msg.RemoveExclude { idx: i })
+                v.rect("scope-div", ui.Box { w: .Fixed { pt: 1.0 }, h: .Fixed { pt: 18.0 }, style: st_vsep })
+
+                v.row("scope-ex-grp", ui.Box { w: .Hug, gap: 6.0, align: .Center }) { mut v =>
+                    v.text("excl-lbl", "Skip", st_sec)
+                    for i in 0..s.exclude_paths.len() {
+                        let lbl = human_folder_label(s.exclude_paths[i])
+                        v.button_styled("ex-$i", "$lbl ×", st_excl, Msg.RemoveExclude { idx: i })
+                    }
+                    v.button_styled("ex-pick", "+ Skip", st_ghost, Msg.PickExcludeFolder)
                 }
-                v.button_styled("ex-pick", "+ Skip", st_ghost, Msg.PickExcludeFolder)
             }
 
             let pf_on = s.show_post_filter || !s.post_filter.pattern.is_empty()
@@ -1228,11 +1377,18 @@ priv fn draw_results_area(s: AppState, p: Palette, mut v: ui.View<Msg>) {
         return
     }
 
+    let st_menu_bar = v.style(ui.Style { bg: .Some(p.surface_subtle), border: .Some(p.border), border_w: 1.0, radius: 6.0, pad: ui.Insets.xy(10.0, 6.0), animate: true, fade_enter: true, fade_exit: true })
+    let st_menu_btn = v.style(style_btn_outline(p))
+    let st_menu_del = v.style(style_pill_exclude(p))
+    let st_row_dots = v.style(style_btn_ghost(p, p.bg))
+    let st_row_dots_sel = v.style(style_btn_ghost(p, p.highlight_bg))
+
     // Dense Attio table header
     v.row("res-th", ui.Box { gap: 12.0, align: .Center, style: st_th_row }) { mut v =>
         v.col("th-c1", ui.Box { w: .Fill }) { mut v => v.text("th-name", "Name", st_th) }
-        v.col("th-c2", ui.Box { w: .Fixed { pt: 240.0 } }) { mut v => v.text("th-path", "Folder", st_th) }
-        v.col("th-c3", ui.Box { w: .Fixed { pt: 56.0 } }) { mut v => v.text("th-ext", "Type", st_th) }
+        v.col("th-c2", ui.Box { w: .Fixed { pt: 220.0 } }) { mut v => v.text("th-path", "Folder", st_th) }
+        v.col("th-c3", ui.Box { w: .Fixed { pt: 48.0 } }) { mut v => v.text("th-ext", "Type", st_th) }
+        v.col("th-c4", ui.Box { w: .Fixed { pt: 30.0 } }) { mut v => v.text("th-act", "", st_th) }
     }
     draw_hline(p, "res-th-sep", mut v)
 
@@ -1241,14 +1397,30 @@ priv fn draw_results_area(s: AppState, p: Palette, mut v: ui.View<Msg>) {
         for i in 0..s.results.len() {
             let item = s.results[i]
             let is_sel = if s.selected_idx is .Some(si) { si == i } else { false }
+            let is_menu = if s.row_menu_idx is .Some(mi) { mi == i } else { false }
             let row_st = if is_sel { st_row_sel } else { st_row }
             let short_dir = shorten_home(item.parent_dir, s.home_dir)
             let kind_lbl = if item.ext.is_empty() { "file" } else { item.ext.clone() }
             v.row("res-$i", ui.Box { gap: 12.0, align: .Center, style: row_st }) { mut v =>
                 v.on_click(Msg.SelectResult { idx: i })
                 v.col("rc1-$i", ui.Box { w: .Fill }) { mut v => v.text("rn-$i", item.name, st_name) }
-                v.col("rc2-$i", ui.Box { w: .Fixed { pt: 240.0 } }) { mut v => v.text("rp-$i", short_dir, st_path) }
-                v.col("rc3-$i", ui.Box { w: .Fixed { pt: 56.0 } }) { mut v => v.text("re-$i", kind_lbl, st_ext) }
+                v.col("rc2-$i", ui.Box { w: .Fixed { pt: 220.0 } }) { mut v => v.text("rp-$i", short_dir, st_path) }
+                v.col("rc3-$i", ui.Box { w: .Fixed { pt: 48.0 } }) { mut v => v.text("re-$i", kind_lbl, st_ext) }
+                v.button_styled("rmenu-$i", "⋯", if is_sel { st_row_dots_sel } else { st_row_dots }, Msg.ToggleRowMenu { idx: i })
+            }
+            if is_menu {
+                v.row("rmbar-$i", ui.Box { gap: 6.0, align: .Center, pad: ui.Insets.xy(16.0, 6.0) }) { mut v =>
+                    v.row("rmbox-$i", ui.Box { w: .Fill, gap: 6.0, align: .Center, style: st_menu_bar }) { mut v =>
+                        v.button_styled("ma-open-$i", "Open", st_menu_btn, Msg.OpenSelectedFile)
+                        v.button_styled("ma-ql-$i", "Quick Look", st_menu_btn, Msg.QuickLookSelected)
+                        v.button_styled("ma-rev-$i", "Reveal", st_menu_btn, Msg.RevealSelectedFile)
+                        v.button_styled("ma-cp-$i", "Copy path", st_menu_btn, Msg.CopySelectedPath)
+                        v.button_styled("ma-cf-$i", "Copy file", st_menu_btn, Msg.CopySelectedFile)
+                        v.button_styled("ma-sf-$i", "Search folder", st_menu_btn, Msg.SearchInRowFolder { idx: i })
+                        v.button_styled("ma-sk-$i", "Skip folder", st_menu_btn, Msg.SkipRowFolder { idx: i })
+                        v.button_styled("ma-tr-$i", "Trash", st_menu_del, Msg.TrashRowFile { idx: i })
+                    }
+                }
             }
             draw_hline(p, "rsep-$i", mut v)
         }
@@ -1298,11 +1470,40 @@ priv fn draw_preview_pane(s: AppState, p: Palette, mut v: ui.View<Msg>) {
                 v.text("pv-path", short_path, st_path)
                 v.row("pv-actions", ui.Box { gap: 6.0, align: .Center }) { mut v =>
                     v.button_styled("pv-open", "Open", st_primary, Msg.OpenSelectedFile)
+                    v.button_styled("pv-ql", "Quick Look", st_btn, Msg.QuickLookSelected)
                     v.button_styled("pv-reveal", "Reveal", st_btn, Msg.RevealSelectedFile)
                     v.button_styled("pv-copy", if s.copied_notice { "Copied" } else { "Copy path" }, st_btn, Msg.CopySelectedPath)
                 }
 
                 draw_hline(p, "pv-sep-1", mut v)
+
+                // Visual QuickLook Thumbnail (for PDFs & Images) + Visual / Text segmented switcher
+                let has_thumb = s.thumb_w > 0.0 && s.thumb_h > 0.0
+                if is_visual_preview_ext(item.ext) {
+                    let st_seg_wrap = v.style(ui.Style { bg: .Some(p.muted), radius: 6.0, pad: ui.Insets.all(2.0) })
+                    let st_seg_on = v.style(ui.Style { bg: .Some(p.bg), hover_bg: .Some(p.bg), color: .Some(p.fg), radius: 4.5, pad: ui.Insets.xy(10.0, 3.0), font: font_small_medium(), shadow_blur: 2.0, shadow_dy: 1.0, shadow_alpha: 0.08 })
+                    let st_seg_off = v.style(ui.Style { bg: .Some(p.muted), hover_bg: .Some(p.sidebar_active), color: .Some(p.muted_fg), radius: 4.5, pad: ui.Insets.xy(10.0, 3.0), font: font_small() })
+                    v.row("pv-tab-row", ui.Box { w: .Hug, gap: 2.0, style: st_seg_wrap }) { mut v =>
+                        v.button_styled("pv-tab-v", "Preview", if s.preview_visual_tab { st_seg_on } else { st_seg_off }, Msg.SetPreviewTabVisual { visual: true })
+                        v.button_styled("pv-tab-t", "Text", if !s.preview_visual_tab { st_seg_on } else { st_seg_off }, Msg.SetPreviewTabVisual { visual: false })
+                    }
+                }
+
+                if s.preview_visual_tab && has_thumb {
+                    let st_tbox = v.style(ui.Style {
+                        bg: .Some(p.bg)
+                        border: .Some(p.border)
+                        border_w: 1.0
+                        radius: 8.0
+                        pad: ui.Insets.all(6.0)
+                        shadow_blur: 6.0
+                        shadow_dy: 2.0
+                        shadow_alpha: 0.06
+                    })
+                    v.row("pv-thumb-frame", ui.Box { w: .Fill, justify: .Center, align: .Center, style: st_tbox }) { mut v =>
+                        v.image("pv-thumb-img", ui.Size { w: s.thumb_w, h: s.thumb_h }, s.thumb_img_id)
+                    }
+                }
 
                 if s.preview is .Some(pv) {
                     // Attio record-facts metadata grid
@@ -1331,27 +1532,29 @@ priv fn draw_preview_pane(s: AppState, p: Palette, mut v: ui.View<Msg>) {
                         }
                     }
 
-                    draw_hline(p, "pv-sep-2", mut v)
+                    if !s.preview_visual_tab || !has_thumb {
+                        draw_hline(p, "pv-sep-2", mut v)
 
-                    // Content preview header + scrollable text lines
-                    v.row("pv-meta", ui.Box { justify: .SpaceBetween, align: .Center }) { mut v =>
-                        v.text("pv-src", if pv.loading { "Extracting text..." } else { pv.source.clone() }, st_sec)
-                        if pv.match_count > 0u64 {
-                            let m_unit = if pv.match_count == 1u64 { "match" } else { "matches" }
-                            v.row("pv-hits-pill", ui.Box { w: .Hug, style: st_hit }) { mut v =>
-                                v.text("pv-hits", "${pv.match_count} $m_unit", st_hit_txt)
+                        // Content preview header + scrollable text lines
+                        v.row("pv-meta", ui.Box { justify: .SpaceBetween, align: .Center }) { mut v =>
+                            v.text("pv-src", if pv.loading { "Extracting text..." } else { pv.source.clone() }, st_sec)
+                            if pv.match_count > 0u64 {
+                                let m_unit = if pv.match_count == 1u64 { "match" } else { "matches" }
+                                v.row("pv-hits-pill", ui.Box { w: .Hug, style: st_hit }) { mut v =>
+                                    v.text("pv-hits", "${pv.match_count} $m_unit", st_hit_txt)
+                                }
                             }
                         }
-                    }
-                    if pv.lines.is_empty() {
-                        v.text("pv-empty", pv.status, st_sec)
-                    } else {
-                        let st_pv_scroll = v.style(ui.Style { scroll_fade_top: 12u8 })
-                        v.scroll("pv-lines", ui.Box { w: .Fill, h: .Fill, gap: 2.0, style: st_pv_scroll }) { mut v =>
-                            for li in 0..pv.lines.len() {
-                                let sn = pv.lines[li]
-                                let st = if sn.matched { st_line_hit } else { st_line }
-                                v.text("pvl-$li", "${sn.line_no}  ${sn.text}", st)
+                        if pv.lines.is_empty() {
+                            v.text("pv-empty", pv.status, st_sec)
+                        } else {
+                            let st_pv_scroll = v.style(ui.Style { scroll_fade_top: 12u8 })
+                            v.scroll("pv-lines", ui.Box { w: .Fill, h: .Fill, gap: 2.0, style: st_pv_scroll }) { mut v =>
+                                for li in 0..pv.lines.len() {
+                                    let sn = pv.lines[li]
+                                    let st = if sn.matched { st_line_hit } else { st_line }
+                                    v.text("pvl-$li", "${sn.line_no}  ${sn.text}", st)
+                                }
                             }
                         }
                     }
