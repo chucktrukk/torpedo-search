@@ -5,6 +5,7 @@
 #include <CoreGraphics/CoreGraphics.h>
 #include <CoreServices/CoreServices.h>
 #include <ImageIO/ImageIO.h>
+#include <QuickLook/QuickLook.h>
 #include <dispatch/dispatch.h>
 #include <pthread.h>
 #include <stdint.h>
@@ -369,6 +370,66 @@ uint64_t ts_file_meta(const uint8_t *path_ptr, size_t path_len, uint8_t *out_buf
             }
             if (pw) CFRelease(pw);
             if (ph) CFRelease(ph);
+
+            CFDateRef last_used = (CFDateRef)MDItemCopyAttribute(item, kMDItemLastUsedDate);
+            if (last_used && CFGetTypeID(last_used) == CFDateGetTypeID()) {
+                CFAbsoluteTime at = CFDateGetAbsoluteTime(last_used);
+                time_t ep = (time_t)(at + kCFAbsoluteTimeIntervalSince1970);
+                char lbuf[64];
+                format_epoch(ep, lbuf, sizeof(lbuf));
+                append_kv(dst, out_cap, &len, "last_opened", lbuf);
+            }
+            if (last_used) CFRelease(last_used);
+
+            CFNumberRef dur = (CFNumberRef)MDItemCopyAttribute(item, kMDItemDurationSeconds);
+            if (dur && CFGetTypeID(dur) == CFNumberGetTypeID()) {
+                double secs = 0.0;
+                if (CFNumberGetValue(dur, kCFNumberDoubleType, &secs) && secs > 0.0) {
+                    long long total = (long long)(secs + 0.5);
+                    long long mins = total / 60;
+                    long long rem = total % 60;
+                    char dbuf[64];
+                    if (mins >= 60) {
+                        snprintf(dbuf, sizeof(dbuf), "%lld:%02lld:%02lld", mins / 60, mins % 60, rem);
+                    } else {
+                        snprintf(dbuf, sizeof(dbuf), "%lld:%02lld", mins, rem);
+                    }
+                    append_kv(dst, out_cap, &len, "duration", dbuf);
+                }
+            }
+            if (dur) CFRelease(dur);
+
+            CFArrayRef authors = (CFArrayRef)MDItemCopyAttribute(item, kMDItemAuthors);
+            if (authors && CFGetTypeID(authors) == CFArrayGetTypeID()) {
+                CFIndex ac = CFArrayGetCount(authors);
+                char abuf[256];
+                size_t alen = 0;
+                abuf[0] = '\0';
+                for (CFIndex i = 0; i < ac && i < 4; i++) {
+                    CFStringRef as = (CFStringRef)CFArrayGetValueAtIndex(authors, i);
+                    if (as && CFGetTypeID(as) == CFStringGetTypeID()) {
+                        char one[128];
+                        if (CFStringGetCString(as, one, sizeof(one), kCFStringEncodingUTF8)) {
+                            int w = snprintf(abuf + alen, sizeof(abuf) - alen, "%s%s", alen > 0 ? ", " : "", one);
+                            if (w > 0 && alen + (size_t)w < sizeof(abuf)) alen += (size_t)w;
+                        }
+                    }
+                }
+                append_kv(dst, out_cap, &len, "authors", abuf);
+            }
+            if (authors) CFRelease(authors);
+
+            CFArrayRef wf = (CFArrayRef)MDItemCopyAttribute(item, kMDItemWhereFroms);
+            if (wf && CFGetTypeID(wf) == CFArrayGetTypeID() && CFArrayGetCount(wf) > 0) {
+                CFStringRef w0 = (CFStringRef)CFArrayGetValueAtIndex(wf, 0);
+                if (w0 && CFGetTypeID(w0) == CFStringGetTypeID()) {
+                    char wbuf[256];
+                    if (CFStringGetCString(w0, wbuf, sizeof(wbuf), kCFStringEncodingUTF8)) {
+                        append_kv(dst, out_cap, &len, "where_from", wbuf);
+                    }
+                }
+            }
+            if (wf) CFRelease(wf);
 
             CFArrayRef tags = (CFArrayRef)MDItemCopyAttribute(item, CFSTR("kMDItemUserTags"));
             if (tags && CFGetTypeID(tags) == CFArrayGetTypeID()) {
@@ -779,6 +840,18 @@ uint64_t ts_thumb_start(const uint8_t *path_ptr, size_t path_len, uint32_t max_w
                 }
                 if (src) CFRelease(src);
             }
+            // Fallback to native macOS Quick Look thumbnailing for videos, Office, iWork, fonts, etc.
+            if (!rgba) {
+                const void *qkeys[1] = { kQLThumbnailOptionIconModeKey };
+                const void *qvals[1] = { kCFBooleanFalse };
+                CFDictionaryRef qopts = CFDictionaryCreate(kCFAllocatorDefault, qkeys, qvals, 1, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
+                CGImageRef qimg = QLThumbnailImageCreate(kCFAllocatorDefault, url, CGSizeMake((CGFloat)max_w, (CGFloat)max_h), qopts);
+                if (qimg) {
+                    rgba = render_cgimage_rgba(qimg, max_w, max_h, &tw, &th);
+                    CGImageRelease(qimg);
+                }
+                if (qopts) CFRelease(qopts);
+            }
             CFRelease(url);
         }
         free(pcopy);
@@ -823,3 +896,122 @@ uint64_t ts_thumb_poll(uint64_t gen, uint8_t *out_rgba, size_t out_cap, uint64_t
     return copied;
 }
 
+
+
+// ---------- ASYNC OPENCODE AI SEARCH BRIDGE ----------
+
+typedef struct {
+    pthread_mutex_t mu;
+    uint64_t gen;
+    int done;
+    char *output;
+    size_t output_len;
+    dispatch_queue_t queue;
+} AiHub;
+
+static AiHub g_ai = {
+    .mu = PTHREAD_MUTEX_INITIALIZER,
+    .gen = 0,
+    .done = 1,
+    .output = NULL,
+    .output_len = 0,
+    .queue = NULL,
+};
+
+uint64_t ts_ai_start(const uint8_t *prompt_ptr, size_t prompt_len) {
+    if (!g_ai.queue) {
+        g_ai.queue = dispatch_queue_create("com.torpedo.ai", DISPATCH_QUEUE_SERIAL);
+    }
+    char *pcopy = (char *)malloc(prompt_len + 1);
+    if (!pcopy) return 0;
+    memcpy(pcopy, prompt_ptr, prompt_len);
+    pcopy[prompt_len] = '\0';
+
+    pthread_mutex_lock(&g_ai.mu);
+    uint64_t gen = ++g_ai.gen;
+    g_ai.done = 0;
+    free(g_ai.output);
+    g_ai.output = NULL;
+    g_ai.output_len = 0;
+    pthread_mutex_unlock(&g_ai.mu);
+
+    dispatch_async(g_ai.queue, ^{
+        pthread_mutex_lock(&g_ai.mu);
+        if (g_ai.gen != gen) {
+            pthread_mutex_unlock(&g_ai.mu);
+            free(pcopy);
+            return;
+        }
+        pthread_mutex_unlock(&g_ai.mu);
+
+        size_t esc_cap = strlen(pcopy) * 4 + 256;
+        char *cmd = (char *)malloc(esc_cap);
+        size_t pos = 0;
+        pos += (size_t)snprintf(cmd + pos, esc_cap - pos,
+            "PATH=\"/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin\" /opt/homebrew/bin/opencode run --archived --title 'Torpedo Search AI' '");
+        for (const char *c = pcopy; *c; c++) {
+            if (*c == '\'') {
+                pos += (size_t)snprintf(cmd + pos, esc_cap - pos, "'\\''");
+            } else if (pos + 2 < esc_cap) {
+                cmd[pos++] = *c;
+            }
+        }
+        pos += (size_t)snprintf(cmd + pos, esc_cap - pos, "' 2>&1");
+        free(pcopy);
+
+        FILE *fp = popen(cmd, "r");
+        free(cmd);
+
+        size_t cap = 16384;
+        char *buf = (char *)malloc(cap);
+        size_t len = 0;
+        if (fp && buf) {
+            char chunk[2048];
+            while (fgets(chunk, sizeof(chunk), fp) != NULL) {
+                size_t clen = strlen(chunk);
+                if (len + clen + 1 >= cap) {
+                    if (cap >= 131072) break;
+                    cap *= 2;
+                    char *nb = (char *)realloc(buf, cap);
+                    if (!nb) break;
+                    buf = nb;
+                }
+                memcpy(buf + len, chunk, clen);
+                len += clen;
+            }
+            buf[len] = '\0';
+        }
+        if (fp) pclose(fp);
+
+        pthread_mutex_lock(&g_ai.mu);
+        if (g_ai.gen == gen) {
+            free(g_ai.output);
+            g_ai.output = buf;
+            g_ai.output_len = len;
+            g_ai.done = 1;
+        } else {
+            free(buf);
+        }
+        pthread_mutex_unlock(&g_ai.mu);
+    });
+
+    return gen;
+}
+
+uint64_t ts_ai_poll(uint64_t gen, uint8_t *out_buf, size_t out_cap, uint8_t *done_out, size_t done_len) {
+    uint64_t copied = 0;
+    if (done_len >= 1) done_out[0] = 0;
+    pthread_mutex_lock(&g_ai.mu);
+    if (g_ai.gen != gen) {
+        if (done_len >= 1) done_out[0] = 1;
+        pthread_mutex_unlock(&g_ai.mu);
+        return 0;
+    }
+    if (done_len >= 1) done_out[0] = (uint8_t)g_ai.done;
+    if (g_ai.done && g_ai.output && g_ai.output_len > 0 && out_buf && out_cap > 0) {
+        copied = g_ai.output_len < out_cap ? g_ai.output_len : out_cap;
+        memcpy(out_buf, g_ai.output, copied);
+    }
+    pthread_mutex_unlock(&g_ai.mu);
+    return copied;
+}

@@ -6,6 +6,11 @@ namespace torpedo_search;
 pub enum Msg {
     ToggleTheme
     ToggleRawQuery
+    ToggleFiltersLayout
+    ToggleAiBar
+    SetAiPrompt { value: str }
+    RunAiSearch
+    PollAiSearch
     ToggleSaveTemplateDrawer
     ToggleNewTagClassDrawer
     ToggleScopeEditor
@@ -74,6 +79,12 @@ pub enum Msg {
 pub struct AppState {
     pub dark: bool = false
     pub show_raw_query: bool = false
+    pub filters_on_left: bool = false
+    pub show_ai_bar: bool = false
+    pub ai_prompt: str = ""
+    pub ai_loading: bool = false
+    pub ai_gen: u64 = 0u64
+    pub ai_error: str = ""
     pub show_save_template: bool = false
     pub show_new_tag_class: bool = false
     pub show_scope_editor: bool = false
@@ -234,6 +245,83 @@ priv fn shorten_home(path: str, home: str) -> str {
     path.clone()
 }
 
+priv fn parse_bool_op_str(s: str) -> BoolOp {
+    if s == "any" || s == "or" || s == "OR" { return .Any }
+    if s == "none" || s == "not" || s == "NOT" { return .None }
+    .All
+}
+
+priv fn parse_field_str(s: str) -> CriterionField {
+    if s == "text" || s == "content" || s == "text_content" { return .TextContent }
+    if s == "kind" { return .Kind }
+    if s == "ext" || s == "extension" { return .Extension }
+    if s == "tag" { return .Tag }
+    if s == "modified" || s == "date" { return .ModifiedDate }
+    if s == "size" { return .FileSizeKb }
+    if s == "any" { return .AnyAttribute }
+    .Name
+}
+
+priv fn parse_op_str(s: str, f: CriterionField) -> RelOp {
+    if s == "is" || s == "equals" { return .Is }
+    if s == "begins" || s == "starts_with" { return .BeginsWith }
+    if s == "ends" || s == "ends_with" { return .EndsWith }
+    if s == "within_days" || s == "within_last_days" { return .WithinLastDays }
+    if s == "gt" || s == "greater_than" { return .GreaterThan }
+    if s == "lt" || s == "less_than" { return .LessThan }
+    if s == "contains" { return .Contains }
+    default_op_for_field(f)
+}
+
+priv fn apply_ai_spec(mut s: AppState, spec: AiSearchSpec) {
+    if !spec.title.is_empty() {
+        s.active_title = spec.title.clone()
+    } else {
+        s.active_title = "AI Search"
+    }
+    s.quick_query = spec.quick_query.clone()
+    let rules: Vec<CriterionRule> = []
+    for r in spec.rules {
+        let f = parse_field_str(r.field)
+        let op = parse_op_str(r.op, f)
+        rules.push(CriterionRule { id: alloc_id(mut s), field: f, op: op, value: r.value.clone() })
+    }
+    if rules.is_empty() && spec.subgroups.is_empty() {
+        rules.push(CriterionRule { id: alloc_id(mut s), field: .Name, op: .Contains, value: "" })
+    }
+    let subs: Vec<CriteriaGroup> = []
+    for sg in spec.subgroups {
+        let srules: Vec<CriterionRule> = []
+        for sr in sg.rules {
+            let f = parse_field_str(sr.field)
+            let op = parse_op_str(sr.op, f)
+            srules.push(CriterionRule { id: alloc_id(mut s), field: f, op: op, value: sr.value.clone() })
+        }
+        if !srules.is_empty() {
+            subs.push(CriteriaGroup {
+                id: alloc_id(mut s)
+                bool_op: parse_bool_op_str(sg.bool_op)
+                rules: move srules
+                subgroups: []
+            })
+        }
+    }
+    s.root_group = CriteriaGroup {
+        id: 1u64
+        bool_op: parse_bool_op_str(spec.bool_op)
+        rules: move rules
+        subgroups: move subs
+    }
+    if !spec.search_scopes.is_empty() {
+        s.search_scopes = spec.search_scopes.clone()
+    }
+    if !spec.exclude_paths.is_empty() {
+        s.exclude_paths = spec.exclude_paths.clone()
+    }
+    s.active_tags = spec.tags.clone()
+    recompute_query_preview(mut s)
+}
+
 pub fn reduce_pure(mut s: AppState, move msg: Msg) -> u8 {
     // 0 = none, 1 = run search, 2 = persist store, 3 = load preview, 4 = open file, 5 = reveal file
     s.status_notice = ""
@@ -246,6 +334,27 @@ pub fn reduce_pure(mut s: AppState, move msg: Msg) -> u8 {
             s.show_raw_query = !s.show_raw_query
             0u8
         }
+        .ToggleFiltersLayout => {
+            s.filters_on_left = !s.filters_on_left
+            0u8
+        }
+        .ToggleAiBar => {
+            s.show_ai_bar = !s.show_ai_bar
+            s.ai_error = ""
+            0u8
+        }
+        .SetAiPrompt { value } => {
+            s.ai_prompt = move value
+            s.ai_error = ""
+            0u8
+        }
+        .RunAiSearch => {
+            if s.ai_prompt.trim().is_empty() { return 0u8 }
+            s.ai_loading = true
+            s.ai_error = ""
+            15u8
+        }
+        .PollAiSearch => 16u8
         .ToggleSaveTemplateDrawer => {
             s.show_save_template = !s.show_save_template
             0u8
@@ -876,6 +985,31 @@ pub fn handle_event(mut s: AppState, move msg: Msg, mut cmds: ui.Cmds<Msg>, mut 
             }
             cmds.send(Msg.RunSearch)
         }
+    } else if effect == 15u8 {
+        s.ai_gen = start_ai_search_async(s.ai_prompt)
+        if s.ai_gen != 0u64 {
+            cmds.after(std.time.millis(120i64), Msg.PollAiSearch)
+        } else {
+            s.ai_loading = false
+            s.ai_error = "Could not start OpenCode"
+        }
+    } else if effect == 16u8 {
+        if s.ai_gen == 0u64 { return }
+        let (done, raw) = poll_ai_search_async(s.ai_gen)
+        if !done {
+            cmds.after(std.time.millis(150i64), Msg.PollAiSearch)
+            return
+        }
+        s.ai_gen = 0u64
+        s.ai_loading = false
+        let parsed = parse_ai_search_spec(raw)
+        if parsed is .Some(spec) {
+            apply_ai_spec(mut s, spec)
+            s.status_notice = "AI built search"
+            cmds.send(Msg.RunSearch)
+        } else {
+            s.ai_error = "OpenCode returned invalid search JSON"
+        }
     } else if effect == 4u8 {
         if s.selected_idx is .Some(i) && i < s.results.len() {
             open_in_default_app(s.results[i].path)
@@ -892,6 +1026,7 @@ pub fn handle_event(mut s: AppState, move msg: Msg, mut cmds: ui.Cmds<Msg>, mut 
 pub fn draw_app(s: AppState, mut v: ui.View<Msg>) {
     let p = palette_for(s.dark)
     let st_root = v.style(ui.Style { bg: .Some(p.bg) })
+    v.key(ui.KeyIn.Enter, ui.Mods { cmd: true }, Msg.RunSearch)
 
     v.row("root", ui.Box { w: .Fill, h: .Fill, style: st_root }) { mut v =>
         draw_sidebar(s, p, mut v)
@@ -1141,20 +1276,172 @@ priv fn draw_sidebar(s: AppState, p: Palette, mut v: ui.View<Msg>) {
     }
 }
 
+priv fn draw_ai_search_bar(s: AppState, p: Palette, mut v: ui.View<Msg>) {
+    let st_wrap = v.style(ui.Style {
+        bg: .Some(p.highlight_bg)
+        pad: ui.Insets.xy(20.0, 9.0)
+        animate: true
+        fade_enter: true
+        fade_exit: true
+    })
+    let st_box = v.style(ui.Style {
+        bg: .Some(p.bg)
+        border: .Some(p.tint_blue)
+        border_w: 1.0
+        radius: 8.0
+        pad: ui.Insets.xy(10.0, 2.0)
+    })
+    let st_field = v.style(style_field_inner(p))
+    let st_btn = v.style(style_btn_primary(p))
+    let st_err = v.style(ui.Style { color: .Some(p.badge_excl_fg), font: font_small_medium() })
+
+    v.col("ai-bar-wrap", ui.Box { gap: 6.0, style: st_wrap }) { mut v =>
+        v.row("ai-bar-row", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+            v.row("ai-in-box", ui.Box { w: .Fill, gap: 6.0, align: .Center, style: st_box }) { mut v =>
+                v.system_symbol("ai-ic", "bolt.fill", 14.0, 13.0, 1u8, .Color { color: p.tint_blue })
+                v.field(
+                    "ai-input",
+                    "Describe what to find (e.g. PDFs from last week in Documents)",
+                    s.ai_prompt,
+                    ui.FieldSpec { h: .Fixed { pt: 30.0 }, style: st_field },
+                ) { move val => Msg.SetAiPrompt { value: move val } }
+                v.on_key(ui.KeyIn.Enter, ui.Mods {}, Msg.RunAiSearch)
+            }
+            v.button_styled("ai-go", if s.ai_loading { "Building..." } else { "Build" }, st_btn, Msg.RunAiSearch)
+        }
+        if !s.ai_error.is_empty() {
+            v.text("ai-err", s.ai_error, st_err)
+        }
+    }
+    draw_hline(p, "ai-sep", mut v)
+}
+
+priv fn draw_finder_tag_dots(s: AppState, p: Palette, mut v: ui.View<Msg>) {
+    let st_wrap = v.style(ui.Style { pad: ui.Insets { left: 16.0, top: 6.0, right: 16.0, bottom: 10.0, specified: true } })
+    let st_sec = v.style(ui.Style { color: .Some(p.muted_fg), font: font_section() })
+    let st_on = v.style(style_pill_active(p))
+    let st_off = v.style(style_btn_ghost(p, p.surface_subtle))
+    let st_txt = v.style(ui.Style { color: .Some(p.fg), font: font_small() })
+    let st_txt_on = v.style(ui.Style { color: .Some(p.highlight_fg), font: font_small_medium() })
+
+    let names: Vec<str> = ["Red", "Orange", "Yellow", "Green", "Blue", "Purple", "Gray"]
+    let colors: Vec<ui.Color> = [
+        p.tint_red,
+        ui.Color.srgb(249u8, 115u8, 22u8, 1.0),
+        p.tint_amber,
+        p.tint_green,
+        p.tint_blue,
+        p.tint_purple,
+        p.muted_fg,
+    ]
+
+    v.col("ftags-wrap", ui.Box { gap: 6.0, style: st_wrap }) { mut v =>
+        v.text("ftags-hdr", "Tags", st_sec)
+        v.row("ftags-r1", ui.Box { gap: 4.0, align: .Center }) { mut v =>
+            for i in 0..4u64 {
+                let nm = names[i]
+                let active = s.active_tags.contains(nm)
+                draw_icon_btn("ftag-$i", "circle.fill", colors[i], nm, if active { st_on } else { st_off }, if active { st_txt_on } else { st_txt }, Msg.ToggleActiveTag { tag: nm.clone() }, mut v)
+            }
+        }
+        v.row("ftags-r2", ui.Box { gap: 4.0, align: .Center }) { mut v =>
+            for i in 4..7u64 {
+                let nm = names[i]
+                let active = s.active_tags.contains(nm)
+                draw_icon_btn("ftag-$i", "circle.fill", colors[i], nm, if active { st_on } else { st_off }, if active { st_txt_on } else { st_txt }, Msg.ToggleActiveTag { tag: nm.clone() }, mut v)
+            }
+        }
+    }
+}
+
+priv fn draw_path_breadcrumb_bar(s: AppState, p: Palette, mut v: ui.View<Msg>) {
+    if s.selected_idx is .Some(i) && i < s.results.len() {
+        let item = s.results[i]
+        let short = shorten_home(item.path, s.home_dir)
+        let parts = short.split("/")
+        let st_bar = v.style(ui.Style { bg: .Some(p.sidebar), hover_bg: .Some(p.sidebar_hover), pad: ui.Insets.xy(14.0, 5.0), clip_children: true })
+        let st_seg = v.style(ui.Style { color: .Some(p.muted_fg), font: font_small() })
+        let st_last = v.style(ui.Style { color: .Some(p.fg), font: font_small_medium() })
+        let st_chev = v.style(ui.Style { color: .Some(p.muted_fg), font: font_section() })
+
+        let max_segs: u64 = if s.filters_on_left { 2u64 } else { 5u64 }
+        draw_hline(p, "crumb-sep", mut v)
+        v.row("crumb-bar", ui.Box { w: .Fill, h: .Fixed { pt: 28.0 }, gap: 5.0, align: .Center, style: st_bar }) { mut v =>
+            v.on_click(Msg.RevealSelectedFile)
+            let start_ix = if parts.len() > max_segs { parts.len() - max_segs } else { 0u64 }
+            if start_ix > 0u64 {
+                v.text("crumb-ell", "…", st_chev)
+                v.text("crumb-ell-c", "›", st_chev)
+            }
+            for pi in start_ix..parts.len() {
+                let seg = parts[pi]
+                if seg.is_empty() { continue }
+                let is_last = pi + 1u64 == parts.len()
+                let disp = if seg == "~" { "Home" } else { seg.clone() }
+                if pi > start_ix {
+                    v.text("crumb-c-$pi", "›", st_chev)
+                }
+                if is_last {
+                    draw_file_icon("crumb-fic", item.path, 13.0, mut v)
+                    v.text("crumb-s-$pi", disp, st_last)
+                } else {
+                    v.system_symbol("crumb-ic-$pi", "folder.fill", 12.0, 11.0, 0u8, .Color { color: p.tint_blue })
+                    v.text("crumb-s-$pi", disp, st_seg)
+                }
+            }
+        }
+    }
+}
+
 priv fn draw_main_workspace(s: AppState, p: Palette, mut v: ui.View<Msg>) {
+    let st_left_pane = v.style(ui.Style { bg: .Some(p.surface_subtle) })
     v.col("workspace", ui.Box { w: .Fill, h: .Fill }) { mut v =>
         draw_header(s, p, mut v)
         draw_hline(p, "hdr-sep", mut v)
-        draw_quick_search_bar(s, p, mut v)
-        draw_criteria_builder(s, p, mut v)
-        let (tip_path, tip_excl) = draw_scopes_and_filter_bar(s, p, mut v)
-        draw_hline(p, "scope-sep", mut v)
-        v.stack("results-stack", ui.Box { w: .Fill, h: .Fill }) { mut v =>
-            v.col("results-col", ui.Box { w: .Fill, h: .Fill }) { mut v =>
-                draw_results_area(s, p, mut v)
+        if s.show_ai_bar {
+            draw_ai_search_bar(s, p, mut v)
+        }
+        if s.filters_on_left {
+            let tip_path = ""
+            let tip_excl = false
+            v.row("ws-split", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+                v.scroll("left-filters", ui.Box { w: .Fixed { pt: 340.0 }, h: .Fill, style: st_left_pane }) { mut v =>
+                    draw_criteria_builder(s, p, mut v)
+                    draw_hline(p, "lf-sep-1", mut v)
+                    let (tp, te) = draw_scopes_and_filter_bar(s, p, mut v)
+                    tip_path = move tp
+                    tip_excl = te
+                    draw_hline(p, "lf-sep-2", mut v)
+                    draw_finder_tag_dots(s, p, mut v)
+                }
+                draw_vline(p, "lf-vdiv", mut v)
+                v.col("center-results", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+                    draw_quick_search_bar(s, p, mut v)
+                    draw_hline(p, "cr-sep", mut v)
+                    v.stack("results-stack", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+                        v.col("results-col", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+                            draw_results_area(s, p, mut v)
+                            draw_path_breadcrumb_bar(s, p, mut v)
+                        }
+                        if !tip_path.is_empty() {
+                            draw_folder_tooltip_overlay(tip_path, tip_excl, p, mut v)
+                        }
+                    }
+                }
             }
-            if !tip_path.is_empty() {
-                draw_folder_tooltip_overlay(tip_path, tip_excl, p, mut v)
+        } else {
+            draw_quick_search_bar(s, p, mut v)
+            draw_criteria_builder(s, p, mut v)
+            let (tip_path, tip_excl) = draw_scopes_and_filter_bar(s, p, mut v)
+            draw_hline(p, "scope-sep", mut v)
+            v.stack("results-stack", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+                v.col("results-col", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+                    draw_results_area(s, p, mut v)
+                    draw_path_breadcrumb_bar(s, p, mut v)
+                }
+                if !tip_path.is_empty() {
+                    draw_folder_tooltip_overlay(tip_path, tip_excl, p, mut v)
+                }
             }
         }
     }
@@ -1203,6 +1490,9 @@ priv fn draw_header(s: AppState, p: Palette, mut v: ui.View<Msg>) {
     let st_count = v.style(ui.Style { bg: .Some(p.muted), color: .Some(p.muted_fg), radius: 999.0, pad: ui.Insets.xy(8.0, 2.5), font: font_section() })
     let st_primary = v.style(style_btn_primary(p))
     let st_ghost = v.style(style_btn_ghost(p, p.bg))
+    let st_ghost_txt = v.style(ui.Style { color: .Some(p.muted_fg), font: font_small_medium() })
+    let st_active = v.style(style_pill_active(p))
+    let st_active_txt = v.style(ui.Style { color: .Some(p.highlight_fg), font: font_small_medium() })
 
     v.row("header", ui.Box { justify: .SpaceBetween, align: .Center, style: st_hdr }) { mut v =>
         v.row("hdr-left", ui.Box { w: .Hug, gap: 10.0, align: .Center }) { mut v =>
@@ -1219,7 +1509,27 @@ priv fn draw_header(s: AppState, p: Palette, mut v: ui.View<Msg>) {
                 }
             }
         }
-        v.row("hdr-right", ui.Box { w: .Hug, gap: 8.0, align: .Center }) { mut v =>
+        v.row("hdr-right", ui.Box { w: .Hug, gap: 6.0, align: .Center }) { mut v =>
+            draw_icon_btn(
+                "btn-ai",
+                "bolt.fill",
+                if s.show_ai_bar { p.highlight_fg } else { p.tint_blue },
+                "AI",
+                if s.show_ai_bar { st_active } else { st_ghost },
+                if s.show_ai_bar { st_active_txt } else { st_ghost_txt },
+                Msg.ToggleAiBar,
+                mut v,
+            )
+            draw_icon_btn(
+                "btn-layout",
+                if s.filters_on_left { "rectangle.topthird.inset.filled" } else { "sidebar.left" },
+                p.muted_fg,
+                if s.filters_on_left { "Top" } else { "Left" },
+                st_ghost,
+                st_ghost_txt,
+                Msg.ToggleFiltersLayout,
+                mut v,
+            )
             v.button_styled("btn-pv-tog", if s.show_preview_pane { "Hide preview" } else { "Preview" }, st_ghost, Msg.TogglePreviewPane)
             v.button_styled("btn-clear", "Reset", st_ghost, Msg.ClearAll)
             v.button_styled("btn-search", "Search", st_primary, Msg.RunSearch)
@@ -1240,8 +1550,6 @@ priv fn draw_quick_search_bar(s: AppState, p: Palette, mut v: ui.View<Msg>) {
         shadow_alpha: 0.04
     })
     let st_field = v.style(style_field_inner(p))
-    let st_pill = v.style(style_pill_active(p))
-    let st_excl = v.style(style_pill_exclude(p))
     let st_raw = v.style(ui.Style { bg: .Some(p.surface_subtle), border: .Some(p.border), border_w: 1.0, color: .Some(p.muted_fg), radius: 6.0, pad: ui.Insets.xy(10.0, 7.0), font: font_mono() })
 
     v.col("quick-wrap", ui.Box { gap: 8.0, style: st_wrap }) { mut v =>
@@ -1253,19 +1561,7 @@ priv fn draw_quick_search_bar(s: AppState, p: Palette, mut v: ui.View<Msg>) {
                 s.quick_query,
                 ui.FieldSpec { h: .Fixed { pt: 32.0 }, style: st_field },
             ) { move val => Msg.SetQuickQuery { value: move val } }
-        }
-
-        if !s.parsed_tokens.is_empty() {
-            v.row("parsed-toks", ui.Box { gap: 6.0, align: .Center }) { mut v =>
-                for i in 0..s.parsed_tokens.len() {
-                    let tok = s.parsed_tokens[i]
-                    let box_st = if tok.negated { st_excl } else { st_pill }
-                    let txt_st = v.style(ui.Style { color: .Some(if tok.negated { p.badge_excl_fg } else { p.highlight_fg }), font: font_section() })
-                    v.row("ptok-box-$i", ui.Box { w: .Hug, style: box_st }) { mut v =>
-                        v.text("ptok-$i", tok.label, txt_st)
-                    }
-                }
-            }
+            v.on_key(ui.KeyIn.Enter, ui.Mods {}, Msg.RunSearch)
         }
 
         if s.show_raw_query {
@@ -1330,23 +1626,44 @@ priv fn draw_criteria_builder(s: AppState, p: Palette, mut v: ui.View<Msg>) {
     let st_tree_line = v.style(ui.Style { bg: .Some(p.border) })
 
     v.col("criteria-wrap", ui.Box { gap: 8.0, style: st_wrap }) { mut v =>
-        // Root AND / OR / NONE header
-        v.row("crit-root-hdr", ui.Box { justify: .SpaceBetween, align: .Center }) { mut v =>
-            v.row("crit-root-left", ui.Box { w: .Hug, gap: 8.0, align: .Center }) { mut v =>
-                v.text("crit-lbl", "Match", st_sec)
-                draw_bool_segment(
-                    "root-seg",
-                    s.root_group.bool_op,
-                    p,
-                    mut v,
-                    Msg.SetRootBoolOp { op: .All },
-                    Msg.SetRootBoolOp { op: .Any },
-                    Msg.SetRootBoolOp { op: .None },
-                )
+        // Root AND / OR / NONE header (stacks cleanly in narrow left-filter pane)
+        if s.filters_on_left {
+            v.col("crit-root-hdr", ui.Box { gap: 6.0 }) { mut v =>
+                v.row("crit-root-left", ui.Box { w: .Hug, gap: 6.0, align: .Center }) { mut v =>
+                    v.text("crit-lbl", "Match", st_sec)
+                    draw_bool_segment(
+                        "root-seg",
+                        s.root_group.bool_op,
+                        p,
+                        mut v,
+                        Msg.SetRootBoolOp { op: .All },
+                        Msg.SetRootBoolOp { op: .Any },
+                        Msg.SetRootBoolOp { op: .None },
+                    )
+                }
+                v.row("crit-root-actions", ui.Box { w: .Hug, gap: 6.0, align: .Center }) { mut v =>
+                    v.button_styled("btn-add-rule", "+ Rule", st_btn, Msg.AddRootRule)
+                    v.button_styled("btn-add-group", "+ OR Group", st_btn, Msg.AddSubgroup)
+                }
             }
-            v.row("crit-root-actions", ui.Box { w: .Hug, gap: 6.0, align: .Center }) { mut v =>
-                v.button_styled("btn-add-rule", "+ Rule", st_btn, Msg.AddRootRule)
-                v.button_styled("btn-add-group", "+ OR Group", st_btn, Msg.AddSubgroup)
+        } else {
+            v.row("crit-root-hdr", ui.Box { justify: .SpaceBetween, align: .Center }) { mut v =>
+                v.row("crit-root-left", ui.Box { w: .Hug, gap: 8.0, align: .Center }) { mut v =>
+                    v.text("crit-lbl", "Match", st_sec)
+                    draw_bool_segment(
+                        "root-seg",
+                        s.root_group.bool_op,
+                        p,
+                        mut v,
+                        Msg.SetRootBoolOp { op: .All },
+                        Msg.SetRootBoolOp { op: .Any },
+                        Msg.SetRootBoolOp { op: .None },
+                    )
+                }
+                v.row("crit-root-actions", ui.Box { w: .Hug, gap: 6.0, align: .Center }) { mut v =>
+                    v.button_styled("btn-add-rule", "+ Rule", st_btn, Msg.AddRootRule)
+                    v.button_styled("btn-add-group", "+ OR Group", st_btn, Msg.AddSubgroup)
+                }
             }
         }
 
@@ -1446,6 +1763,7 @@ priv fn draw_rule_row(group_id: u64, rule: CriterionRule, conn: str, p: Palette,
             rule.value,
             ui.FieldSpec { h: .Fixed { pt: 30.0 }, style: st_field },
         ) { move val => Msg.SetRuleValue { group_id: group_id, rule_id: rule.id, value: move val } }
+        v.on_key(ui.KeyIn.Enter, ui.Mods {}, Msg.RunSearch)
         v.button_styled(
             "$key_prefix-rm",
             "×",
@@ -1602,12 +1920,20 @@ priv fn draw_results_area(s: AppState, p: Palette, mut v: ui.View<Msg>) {
     let st_row_dots = v.style(style_btn_ghost(p, p.bg))
     let st_row_dots_sel = v.style(style_btn_ghost(p, p.highlight_bg))
 
-    // Dense Attio table header
-    v.row("res-th", ui.Box { gap: 12.0, align: .Center, style: st_th_row }) { mut v =>
-        v.col("th-c1", ui.Box { w: .Fill }) { mut v => v.text("th-name", "Name", st_th) }
-        v.col("th-c2", ui.Box { w: .Fixed { pt: 220.0 } }) { mut v => v.text("th-path", "Folder", st_th) }
-        v.col("th-c3", ui.Box { w: .Fixed { pt: 48.0 } }) { mut v => v.text("th-ext", "Type", st_th) }
-        v.col("th-c4", ui.Box { w: .Fixed { pt: 30.0 } }) { mut v => v.text("th-act", "", st_th) }
+    // Dense Attio table header (switches to compact 2-line list when left filter pane is open)
+    if s.filters_on_left {
+        v.row("res-th", ui.Box { gap: 10.0, align: .Center, style: st_th_row }) { mut v =>
+            v.col("th-c1", ui.Box { w: .Fill }) { mut v => v.text("th-name", "Name", st_th) }
+            v.col("th-c3", ui.Box { w: .Fixed { pt: 40.0 } }) { mut v => v.text("th-ext", "Type", st_th) }
+            v.col("th-c4", ui.Box { w: .Fixed { pt: 28.0 } }) { mut v => v.text("th-act", "", st_th) }
+        }
+    } else {
+        v.row("res-th", ui.Box { gap: 12.0, align: .Center, style: st_th_row }) { mut v =>
+            v.col("th-c1", ui.Box { w: .Fill }) { mut v => v.text("th-name", "Name", st_th) }
+            v.col("th-c2", ui.Box { w: .Fixed { pt: 220.0 } }) { mut v => v.text("th-path", "Folder", st_th) }
+            v.col("th-c3", ui.Box { w: .Fixed { pt: 48.0 } }) { mut v => v.text("th-ext", "Type", st_th) }
+            v.col("th-c4", ui.Box { w: .Fixed { pt: 30.0 } }) { mut v => v.text("th-act", "", st_th) }
+        }
     }
     draw_hline(p, "res-th-sep", mut v)
 
@@ -1622,15 +1948,28 @@ priv fn draw_results_area(s: AppState, p: Palette, mut v: ui.View<Msg>) {
             let kind_lbl = if item.ext.is_empty() { "file" } else { item.ext.clone() }
             let ext_col = ext_tint_color(item.ext, p)
             let st_ext_col = v.style(ui.Style { color: .Some(ext_col), font: font_section() })
-            v.row("res-$i", ui.Box { gap: 12.0, align: .Center, style: row_st }) { mut v =>
-                v.on_click(Msg.SelectResult { idx: i })
-                v.row("rc1-$i", ui.Box { w: .Fill, gap: 9.0, align: .Center }) { mut v =>
+            if s.filters_on_left {
+                v.row("res-$i", ui.Box { gap: 10.0, align: .Center, style: row_st }) { mut v =>
+                    v.on_click(Msg.SelectResult { idx: i })
                     draw_file_icon("ric-$i", item.path, 18.0, mut v)
-                    v.text("rn-$i", item.name, st_name)
+                    v.col("rc1-$i", ui.Box { w: .Fill, gap: 2.0 }) { mut v =>
+                        v.text("rn-$i", item.name, st_name)
+                        v.text("rp-$i", human_folder_label(item.parent_dir), st_path)
+                    }
+                    v.col("rc3-$i", ui.Box { w: .Fixed { pt: 40.0 } }) { mut v => v.text("re-$i", kind_lbl, st_ext_col) }
+                    draw_icon_btn("rmenu-$i", "ellipsis", p.muted_fg, "", if is_sel { st_row_dots_sel } else { st_row_dots }, st_th, Msg.ToggleRowMenu { idx: i }, mut v)
                 }
-                v.col("rc2-$i", ui.Box { w: .Fixed { pt: 220.0 } }) { mut v => v.text("rp-$i", short_dir, st_path) }
-                v.col("rc3-$i", ui.Box { w: .Fixed { pt: 48.0 } }) { mut v => v.text("re-$i", kind_lbl, st_ext_col) }
-                draw_icon_btn("rmenu-$i", "ellipsis", p.muted_fg, "", if is_sel { st_row_dots_sel } else { st_row_dots }, st_th, Msg.ToggleRowMenu { idx: i }, mut v)
+            } else {
+                v.row("res-$i", ui.Box { gap: 12.0, align: .Center, style: row_st }) { mut v =>
+                    v.on_click(Msg.SelectResult { idx: i })
+                    v.row("rc1-$i", ui.Box { w: .Fill, gap: 9.0, align: .Center }) { mut v =>
+                        draw_file_icon("ric-$i", item.path, 18.0, mut v)
+                        v.text("rn-$i", item.name, st_name)
+                    }
+                    v.col("rc2-$i", ui.Box { w: .Fixed { pt: 220.0 } }) { mut v => v.text("rp-$i", short_dir, st_path) }
+                    v.col("rc3-$i", ui.Box { w: .Fixed { pt: 48.0 } }) { mut v => v.text("re-$i", kind_lbl, st_ext_col) }
+                    draw_icon_btn("rmenu-$i", "ellipsis", p.muted_fg, "", if is_sel { st_row_dots_sel } else { st_row_dots }, st_th, Msg.ToggleRowMenu { idx: i }, mut v)
+                }
             }
             if is_menu {
                 v.row("rmbar-$i", ui.Box { gap: 6.0, align: .Center, pad: ui.Insets.xy(16.0, 6.0) }) { mut v =>
@@ -1719,15 +2058,14 @@ priv fn draw_preview_pane(s: AppState, p: Palette, mut v: ui.View<Msg>) {
 
             v.col("pv-body", ui.Box { w: .Fill, h: .Fill, gap: 10.0, style: st_pv_body }) { mut v =>
                 v.text("pv-path", short_path, st_path)
-                v.row("pv-actions", ui.Box { gap: 5.0, align: .Center }) { mut v =>
+                v.row("pv-actions", ui.Box { gap: 6.0, align: .Center }) { mut v =>
                     draw_icon_btn("pv-open", "arrow.up.right.square", p.primary_fg, "Open", st_pv_prim, st_prim_txt, Msg.OpenSelectedFile, mut v)
-                    draw_icon_btn("pv-ql", "eye", p.tint_blue, "Quick Look", st_pv_btn, st_btn_txt, Msg.QuickLookSelected, mut v)
                     draw_icon_btn("pv-reveal", "folder", p.tint_blue, "Reveal", st_pv_btn, st_btn_txt, Msg.RevealSelectedFile, mut v)
                     draw_icon_btn(
                         "pv-copy",
                         if s.copied_notice { "checkmark" } else { "link" },
                         if s.copied_notice { p.tint_green } else { p.muted_fg },
-                        if s.copied_notice { "Copied" } else { "Copy" },
+                        if s.copied_notice { "Copied" } else { "Copy path" },
                         st_pv_btn,
                         st_btn_txt,
                         Msg.CopySelectedPath,
@@ -1737,9 +2075,9 @@ priv fn draw_preview_pane(s: AppState, p: Palette, mut v: ui.View<Msg>) {
 
                 draw_hline(p, "pv-sep-1", mut v)
 
-                // Visual QuickLook Thumbnail (for PDFs & Images) + Visual / Text segmented switcher
+                // Automatic inline Quick Look visual preview + Preview/Text switch when text also exists
                 let has_thumb = s.thumb_w > 0.0 && s.thumb_h > 0.0
-                if is_visual_preview_ext(item.ext) {
+                if is_visual_preview_ext(item.ext) && has_thumb {
                     let st_seg_wrap = v.style(ui.Style { bg: .Some(p.muted), radius: 6.0, pad: ui.Insets.all(2.0) })
                     let st_seg_on = v.style(ui.Style { bg: .Some(p.bg), hover_bg: .Some(p.bg), color: .Some(p.fg), radius: 4.5, pad: ui.Insets.xy(10.0, 3.0), font: font_small_medium(), shadow_blur: 2.0, shadow_dy: 1.0, shadow_alpha: 0.08 })
                     let st_seg_off = v.style(ui.Style { bg: .Some(p.muted), hover_bg: .Some(p.sidebar_active), color: .Some(p.muted_fg), radius: 4.5, pad: ui.Insets.xy(10.0, 3.0), font: font_small() })
@@ -1766,20 +2104,52 @@ priv fn draw_preview_pane(s: AppState, p: Palette, mut v: ui.View<Msg>) {
                 }
 
                 if s.preview is .Some(pv) {
+                    // Attio headline stat strip (Size, Pages/Dimensions/Duration)
+                    if !pv.meta.is_dir {
+                        let st_stat_card = v.style(ui.Style {
+                            bg: .Some(p.bg)
+                            border: .Some(p.border)
+                            border_w: 1.0
+                            radius: 7.0
+                            pad: ui.Insets.xy(10.0, 7.0)
+                        })
+                        let st_stat_k = v.style(ui.Style { color: .Some(p.muted_fg), font: font_section() })
+                        let st_stat_v = v.style(ui.Style { color: .Some(p.fg), font: font_medium() })
+                        v.row("pv-stats-strip", ui.Box { w: .Fill, gap: 6.0 }) { mut v =>
+                            v.col("stat-sz", ui.Box { w: .Fill, gap: 1.0, style: st_stat_card }) { mut v =>
+                                v.text("stat-sz-k", "Size", st_stat_k)
+                                v.text("stat-sz-v", format_size(pv.meta.size_bytes), st_stat_v)
+                            }
+                            if !pv.meta.pages.is_empty() {
+                                v.col("stat-pg", ui.Box { w: .Fill, gap: 1.0, style: st_stat_card }) { mut v =>
+                                    v.text("stat-pg-k", "Pages", st_stat_k)
+                                    v.text("stat-pg-v", pv.meta.pages, st_stat_v)
+                                }
+                            } else if !pv.meta.dims.is_empty() {
+                                v.col("stat-dm", ui.Box { w: .Fill, gap: 1.0, style: st_stat_card }) { mut v =>
+                                    v.text("stat-dm-k", "Dimensions", st_stat_k)
+                                    v.text("stat-dm-v", pv.meta.dims, st_stat_v)
+                                }
+                            }
+                            if !pv.meta.duration.is_empty() {
+                                v.col("stat-dur", ui.Box { w: .Fill, gap: 1.0, style: st_stat_card }) { mut v =>
+                                    v.text("stat-dur-k", "Duration", st_stat_k)
+                                    v.text("stat-dur-v", pv.meta.duration, st_stat_v)
+                                }
+                            }
+                        }
+                    }
+
                     // Attio record-facts metadata grid
                     v.col("pv-facts", ui.Box { gap: 3.0 }) { mut v =>
                         let kind_val = if !pv.meta.kind.is_empty() { pv.meta.kind.clone() } else if !item.ext.is_empty() { item.ext.clone() } else { "File" }
                         draw_fact_row("pf-kind", "Kind", kind_val, p, mut v)
-                        if !pv.meta.is_dir {
-                            draw_fact_row("pf-size", "Size", format_size(pv.meta.size_bytes), p, mut v)
-                        }
                         draw_fact_row("pf-mod", "Modified", pv.meta.modified, p, mut v)
                         draw_fact_row("pf-cre", "Created", pv.meta.created, p, mut v)
-                        if !pv.meta.pages.is_empty() {
-                            draw_fact_row("pf-pages", "Pages", pv.meta.pages, p, mut v)
-                        }
-                        if !pv.meta.dims.is_empty() {
-                            draw_fact_row("pf-dims", "Dimensions", pv.meta.dims, p, mut v)
+                        draw_fact_row("pf-open", "Last opened", pv.meta.last_opened, p, mut v)
+                        draw_fact_row("pf-auth", "Authors", pv.meta.authors, p, mut v)
+                        if !pv.meta.where_from.is_empty() {
+                            draw_fact_row("pf-wf", "Source", pv.meta.where_from, p, mut v)
                         }
                         if !pv.meta.tags.is_empty() {
                             v.row("pf-tags", ui.Box { gap: 4.0, align: .Center, pad: ui.Insets.xy(0.0, 4.0) }) { mut v =>

@@ -243,8 +243,37 @@ pub struct FileMeta {
     pub is_dir: bool = false
     pub modified: str = ""
     pub created: str = ""
+    pub last_opened: str = ""
     pub pages: str = ""
     pub dims: str = ""
+    pub duration: str = ""
+    pub authors: str = ""
+    pub where_from: str = ""
+    pub tags: Vec<str> = []
+}
+
+@derive(Eq, Show, std.Json)
+pub struct AiRuleSpec {
+    pub field: str = "name"
+    pub op: str = "contains"
+    pub value: str = ""
+}
+
+@derive(Eq, Show, std.Json)
+pub struct AiSubgroupSpec {
+    pub bool_op: str = "any"
+    pub rules: Vec<AiRuleSpec> = []
+}
+
+@derive(Eq, Show, std.Json)
+pub struct AiSearchSpec {
+    pub title: str = ""
+    pub quick_query: str = ""
+    pub bool_op: str = "all"
+    pub rules: Vec<AiRuleSpec> = []
+    pub subgroups: Vec<AiSubgroupSpec> = []
+    pub search_scopes: Vec<str> = []
+    pub exclude_paths: Vec<str> = []
     pub tags: Vec<str> = []
 }
 
