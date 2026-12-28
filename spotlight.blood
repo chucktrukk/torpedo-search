@@ -10,6 +10,31 @@ pub extern service MdBridge {
     fn file_meta(path: [u8], mut out_buf: [u8]) -> u64 = "ts_file_meta"
     fn preview_start(path: [u8]) -> u64 = "ts_preview_start"
     fn preview_poll(gen: u64, mut out_buf: [u8], mut done: [u8]) -> u64 = "ts_preview_poll"
+    fn pick_folder_start(prompt: [u8]) -> u64 = "ts_pick_folder_start"
+    fn pick_folder_poll(gen: u64, mut out_buf: [u8], mut done: [u8]) -> u64 = "ts_pick_folder_poll"
+}
+
+pub fn start_folder_picker(prompt: str) -> u64 needs { MdBridge } {
+    let pb = std.bytes.of_str(prompt)
+    MdBridge.pick_folder_start(pb.view_of())
+}
+
+pub fn poll_folder_picker(gen: u64) -> (bool, str) needs { MdBridge } {
+    if gen == 0u64 { return (true, "") }
+    let out_buf = Vec.filled<u8>(2048u64, 0u8)
+    let done_buf = Vec.filled<u8>(2u64, 0u8)
+    let out_sl = out_buf.items.slice_mut(0u64, 2048u64)
+    let done_sl = done_buf.items.slice_mut(0u64, 2u64)
+    let n = MdBridge.pick_folder_poll(gen, mut out_sl, mut done_sl)
+    if done_buf[0] == 0u8 {
+        return (false, "")
+    }
+    let path = if n > 0u64 {
+        std.text.from_utf8(out_buf.slice(0u64, n)) catch { _ => "" }
+    } else {
+        ""
+    }
+    (true, move path)
 }
 
 pub fn read_file_meta(path: str) -> FileMeta needs { MdBridge } {

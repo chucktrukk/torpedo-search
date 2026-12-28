@@ -122,6 +122,10 @@ pub fn style_btn_primary(p: Palette) -> ui.Style {
         radius: 6.0
         pad: ui.Insets.xy(14.0, 6.0)
         font: font_medium()
+        shadow_blur: 3.0
+        shadow_dy: 1.0
+        shadow_alpha: 0.12
+        animate: true
     }
 }
 
@@ -136,6 +140,10 @@ pub fn style_btn_outline(p: Palette) -> ui.Style {
         radius: 6.0
         pad: ui.Insets.xy(10.0, 5.0)
         font: font_small_medium()
+        shadow_blur: 1.5
+        shadow_dy: 1.0
+        shadow_alpha: 0.04
+        animate: true
     }
 }
 
@@ -160,6 +168,7 @@ pub fn style_sidebar_item(p: Palette, active: bool) -> ui.Style {
         radius: 6.0
         pad: ui.Insets.xy(9.0, 6.0)
         font: if active { font_medium() } else { font_body() }
+        animate: true
     }
 }
 

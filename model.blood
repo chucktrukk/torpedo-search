@@ -92,14 +92,9 @@ pub enum RelOp {
 
 pub fn CriterionField.placeholder(v: CriterionField) -> str {
     match v {
-        .Name => "File name (e.g. invoice, Q4)"
-        .TextContent => "Word or phrase inside file"
-        .Kind => "pdf, image, video, audio, doc"
-        .Extension => "File extension (e.g. pdf, md)"
-        .Tag => "Tag name (or * for any tag)"
-        .ModifiedDate => "Days ago (e.g. 7, today, week)"
-        .FileSizeKb => "Size in KB (e.g. 1024 = 1 MB)"
-        .AnyAttribute => "Any text or metadata"
+        .ModifiedDate => "days"
+        .FileSizeKb => "KB"
+        _ => ""
     }
 }
 

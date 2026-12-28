@@ -516,3 +516,91 @@ uint64_t ts_preview_poll(uint64_t gen, uint8_t *out_buf, size_t out_cap, uint8_t
     return copied;
 }
 
+// ---------- NATIVE MACOS FINDER FOLDER PICKER (NON-BLOCKING) ----------
+
+typedef struct {
+    pthread_mutex_t mu;
+    uint64_t gen;
+    int done;
+    char path[2048];
+    dispatch_queue_t queue;
+} PickerHub;
+
+static PickerHub g_pick = {
+    .mu = PTHREAD_MUTEX_INITIALIZER,
+    .gen = 0,
+    .done = 1,
+    .path = {0},
+    .queue = NULL,
+};
+
+uint64_t ts_pick_folder_start(const uint8_t *prompt_ptr, size_t prompt_len) {
+    if (!g_pick.queue) {
+        g_pick.queue = dispatch_queue_create("com.torpedo.picker", DISPATCH_QUEUE_SERIAL);
+    }
+    char *prompt = (char *)malloc(prompt_len + 1);
+    if (!prompt) return 0;
+    memcpy(prompt, prompt_ptr, prompt_len);
+    prompt[prompt_len] = '\0';
+
+    pthread_mutex_lock(&g_pick.mu);
+    uint64_t gen = ++g_pick.gen;
+    g_pick.done = 0;
+    g_pick.path[0] = '\0';
+    pthread_mutex_unlock(&g_pick.mu);
+
+    dispatch_async(g_pick.queue, ^{
+        char cmd[1024];
+        snprintf(cmd, sizeof(cmd),
+            "/usr/bin/osascript -e 'POSIX path of (choose folder with prompt \"%s\")' 2>/dev/null",
+            prompt);
+        free(prompt);
+
+        FILE *fp = popen(cmd, "r");
+        char buf[2048];
+        buf[0] = '\0';
+        if (fp) {
+            if (fgets(buf, sizeof(buf), fp) != NULL) {
+                size_t l = strlen(buf);
+                while (l > 0 && (buf[l - 1] == '\n' || buf[l - 1] == '\r')) {
+                    buf[--l] = '\0';
+                }
+                // Strip trailing slash except root "/"
+                if (l > 1 && buf[l - 1] == '/') {
+                    buf[--l] = '\0';
+                }
+            }
+            pclose(fp);
+        }
+
+        pthread_mutex_lock(&g_pick.mu);
+        if (g_pick.gen == gen) {
+            strncpy(g_pick.path, buf, sizeof(g_pick.path) - 1);
+            g_pick.path[sizeof(g_pick.path) - 1] = '\0';
+            g_pick.done = 1;
+        }
+        pthread_mutex_unlock(&g_pick.mu);
+    });
+
+    return gen;
+}
+
+uint64_t ts_pick_folder_poll(uint64_t gen, uint8_t *out_buf, size_t out_cap, uint8_t *done_out, size_t done_len) {
+    uint64_t copied = 0;
+    if (done_len >= 1) done_out[0] = 0;
+    pthread_mutex_lock(&g_pick.mu);
+    if (g_pick.gen != gen) {
+        if (done_len >= 1) done_out[0] = 1;
+        pthread_mutex_unlock(&g_pick.mu);
+        return 0;
+    }
+    if (done_len >= 1) done_out[0] = (uint8_t)g_pick.done;
+    if (g_pick.done && g_pick.path[0] != '\0' && out_buf && out_cap > 0) {
+        size_t l = strlen(g_pick.path);
+        copied = l < out_cap ? l : out_cap;
+        memcpy(out_buf, g_pick.path, copied);
+    }
+    pthread_mutex_unlock(&g_pick.mu);
+    return copied;
+}
+

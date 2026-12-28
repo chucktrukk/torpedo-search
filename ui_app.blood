@@ -29,6 +29,9 @@ pub enum Msg {
     SetRuleValue { group_id: u64, rule_id: u64, value: str }
     RemoveRule { group_id: u64, rule_id: u64 }
     // Scopes, exclusions, post-query filter
+    PickScopeFolder
+    PickExcludeFolder
+    PollFolderPicker
     SetNewScopeInput { value: str }
     AddScope
     AddQuickScope { path: str }
@@ -69,6 +72,8 @@ pub struct AppState {
     pub show_post_filter: bool = false
     pub show_preview_pane: bool = true
     pub preview_gen: u64 = 0u64
+    pub picker_gen: u64 = 0u64
+    pub picker_is_exclude: bool = false
     pub copied_notice: bool = false
     pub home_dir: str = ""
     pub active_title: str = "Recent Files"
@@ -400,6 +405,15 @@ pub fn reduce_pure(mut s: AppState, move msg: Msg) -> u8 {
             recompute_query_preview(mut s)
             0u8
         }
+        .PickScopeFolder => {
+            s.picker_is_exclude = false
+            9u8
+        }
+        .PickExcludeFolder => {
+            s.picker_is_exclude = true
+            9u8
+        }
+        .PollFolderPicker => 10u8
         .SetNewScopeInput { value } => {
             s.new_scope_input = move value
             0u8
@@ -685,6 +699,33 @@ pub fn handle_event(mut s: AppState, move msg: Msg, mut cmds: ui.Cmds<Msg>) need
         if s.selected_idx is .Some(i) && i < s.results.len() {
             copy_to_clipboard(s.results[i].path)
         }
+    } else if effect == 9u8 {
+        let prompt = if s.picker_is_exclude { "Choose folder to skip" } else { "Choose folder to search" }
+        s.picker_gen = start_folder_picker(prompt)
+        if s.picker_gen != 0u64 {
+            cmds.after(std.time.millis(120i64), Msg.PollFolderPicker)
+        }
+    } else if effect == 10u8 {
+        if s.picker_gen == 0u64 { return }
+        let (done, picked) = poll_folder_picker(s.picker_gen)
+        if !done {
+            cmds.after(std.time.millis(120i64), Msg.PollFolderPicker)
+            return
+        }
+        s.picker_gen = 0u64
+        if !picked.is_empty() {
+            let short = shorten_home(picked, s.home_dir)
+            if s.picker_is_exclude {
+                if !s.exclude_paths.contains(short) {
+                    s.exclude_paths.push(move short)
+                }
+            } else {
+                if !s.search_scopes.contains(short) {
+                    s.search_scopes.push(move short)
+                }
+            }
+            cmds.send(Msg.RunSearch)
+        }
     } else if effect == 4u8 {
         if s.selected_idx is .Some(i) && i < s.results.len() {
             open_in_default_app(s.results[i].path)
@@ -875,7 +916,7 @@ priv fn draw_quick_search_bar(s: AppState, p: Palette, mut v: ui.View<Msg>) {
     v.col("quick-wrap", ui.Box { gap: 8.0, style: st_wrap }) { mut v =>
         v.field(
             "quick-input",
-            "Search files by name or text inside...",
+            "Search",
             s.quick_query,
             ui.FieldSpec { h: .Fixed { pt: 36.0 }, style: st_field },
         ) { move val => Msg.SetQuickQuery { value: move val } }
@@ -910,8 +951,19 @@ priv fn draw_bool_segment(
     on_none: Msg,
 ) {
     let st_wrap = v.style(ui.Style { bg: .Some(p.muted), radius: 6.0, pad: ui.Insets.all(2.0) })
-    let st_on = v.style(ui.Style { bg: .Some(p.bg), hover_bg: .Some(p.bg), color: .Some(p.fg), radius: 4.5, pad: ui.Insets.xy(8.0, 3.0), font: font_small_medium() })
-    let st_off = v.style(ui.Style { bg: .Some(p.muted), hover_bg: .Some(p.sidebar_active), color: .Some(p.muted_fg), radius: 4.5, pad: ui.Insets.xy(8.0, 3.0), font: font_small() })
+    let st_on = v.style(ui.Style {
+        bg: .Some(p.bg)
+        hover_bg: .Some(p.bg)
+        color: .Some(p.fg)
+        radius: 4.5
+        pad: ui.Insets.xy(8.0, 3.0)
+        font: font_small_medium()
+        shadow_blur: 2.0
+        shadow_dy: 1.0
+        shadow_alpha: 0.08
+        animate: true
+    })
+    let st_off = v.style(ui.Style { bg: .Some(p.muted), hover_bg: .Some(p.sidebar_active), color: .Some(p.muted_fg), radius: 4.5, pad: ui.Insets.xy(8.0, 3.0), font: font_small(), animate: true })
 
     v.row(key_prefix, ui.Box { w: .Hug, gap: 2.0, align: .Center, style: st_wrap }) { mut v =>
         v.button_styled("$key_prefix-all", "All (AND)", if current is .All { st_on } else { st_off }, on_all.clone())
@@ -925,7 +977,23 @@ priv fn draw_criteria_builder(s: AppState, p: Palette, mut v: ui.View<Msg>) {
     let st_sec = v.style(ui.Style { color: .Some(p.muted_fg), font: font_section() })
     let st_btn = v.style(style_btn_outline(p))
     let st_ghost_sub = v.style(style_btn_ghost(p, p.surface_subtle))
-    let st_sub_box = v.style(ui.Style { bg: .Some(p.surface_subtle), border: .Some(p.border), border_w: 1.0, radius: 8.0, pad: ui.Insets.xy(12.0, 10.0) })
+    let st_sub_box = v.style(ui.Style {
+        bg: .Some(p.surface_subtle)
+        border: .Some(p.border)
+        border_w: 1.0
+        radius: 8.0
+        pad: ui.Insets.xy(12.0, 10.0)
+        animate: true
+        fade_enter: true
+        fade_exit: true
+    })
+    let st_conn_and = v.style(style_pill_neutral(p))
+    let st_conn_or = v.style(style_pill_active(p))
+    let st_conn_not = v.style(style_pill_exclude(p))
+    let st_conn_and_txt = v.style(ui.Style { color: .Some(p.fg), font: font_section() })
+    let st_conn_or_txt = v.style(ui.Style { color: .Some(p.highlight_fg), font: font_section() })
+    let st_conn_not_txt = v.style(ui.Style { color: .Some(p.badge_excl_fg), font: font_section() })
+    let st_tree_line = v.style(ui.Style { bg: .Some(p.border) })
 
     v.col("criteria-wrap", ui.Box { gap: 8.0, style: st_wrap }) { mut v =>
         // Root AND / OR / NONE header
@@ -958,36 +1026,57 @@ priv fn draw_criteria_builder(s: AppState, p: Palette, mut v: ui.View<Msg>) {
             draw_rule_row(s.root_group.id, s.root_group.rules[i], conn, p, p.bg, "r-$i", mut v)
         }
 
-        // Subgroups (subtle tinted container with explicit parent connector)
+        // Indented subgroups: 44pt left gutter holds the parent AND/OR/NOT connector pill + tree stem,
+        // stepping the group box visually inward so parent vs child hierarchy is unmistakable.
         for gi in 0..s.root_group.subgroups.len() {
             let sub = s.root_group.subgroups[gi]
-            v.col("sub-$gi", ui.Box { gap: 8.0, style: st_sub_box }) { mut v =>
-                v.row("sub-hdr-$gi", ui.Box { justify: .SpaceBetween, align: .Center }) { mut v =>
-                    v.row("sub-hdr-l-$gi", ui.Box { w: .Hug, gap: 8.0, align: .Center }) { mut v =>
-                        let parent_conn = connector_word(s.root_group.bool_op)
-                        v.text("sub-l1-$gi", "$parent_conn match", st_sec)
-                        draw_bool_segment(
-                            "sub-seg-$gi",
-                            sub.bool_op,
-                            p,
-                            mut v,
-                            Msg.SetSubgroupBoolOp { group_id: sub.id, op: .All },
-                            Msg.SetSubgroupBoolOp { group_id: sub.id, op: .Any },
-                            Msg.SetSubgroupBoolOp { group_id: sub.id, op: .None },
-                        )
-                    }
-                    v.row("sub-hdr-r-$gi", ui.Box { w: .Hug, gap: 6.0, align: .Center }) { mut v =>
-                        v.button_styled("sub-add-$gi", "+ Rule", st_btn, Msg.AddRuleToSubgroup { group_id: sub.id })
-                        v.button_styled("sub-rm-$gi", "Remove", st_ghost_sub, Msg.RemoveSubgroup { group_id: sub.id })
+            let parent_conn = connector_word(s.root_group.bool_op)
+            let p_box_st = match s.root_group.bool_op {
+                .All => st_conn_and
+                .Any => st_conn_or
+                .None => st_conn_not
+            }
+            let p_txt_st = match s.root_group.bool_op {
+                .All => st_conn_and_txt
+                .Any => st_conn_or_txt
+                .None => st_conn_not_txt
+            }
+
+            v.row("sub-indent-$gi", ui.Box { gap: 8.0, align: .Start }) { mut v =>
+                v.col("sub-gutter-$gi", ui.Box { w: .Fixed { pt: 44.0 }, pad: ui.Insets { left: 0.0, top: 8.0, right: 0.0, bottom: 0.0, specified: true } }) { mut v =>
+                    v.row("sub-pconn-$gi", ui.Box { w: .Hug, style: p_box_st }) { mut v =>
+                        v.text("sub-pct-$gi", parent_conn, p_txt_st)
                     }
                 }
-                for ri in 0..sub.rules.len() {
-                    let sconn = if ri == 0u64 {
-                        if sub.bool_op is .None { "NOT" } else { "Where" }
-                    } else {
-                        connector_word(sub.bool_op)
+                v.rect("sub-stem-$gi", ui.Box { w: .Fixed { pt: 1.5 }, h: .Fill, style: st_tree_line })
+                v.col("sub-$gi", ui.Box { w: .Fill, gap: 8.0, style: st_sub_box }) { mut v =>
+                    v.row("sub-hdr-$gi", ui.Box { justify: .SpaceBetween, align: .Center }) { mut v =>
+                        v.row("sub-hdr-l-$gi", ui.Box { w: .Hug, gap: 8.0, align: .Center }) { mut v =>
+                            let gnum = gi + 1u64
+                            v.text("sub-l1-$gi", "Group $gnum", st_sec)
+                            draw_bool_segment(
+                                "sub-seg-$gi",
+                                sub.bool_op,
+                                p,
+                                mut v,
+                                Msg.SetSubgroupBoolOp { group_id: sub.id, op: .All },
+                                Msg.SetSubgroupBoolOp { group_id: sub.id, op: .Any },
+                                Msg.SetSubgroupBoolOp { group_id: sub.id, op: .None },
+                            )
+                        }
+                        v.row("sub-hdr-r-$gi", ui.Box { w: .Hug, gap: 6.0, align: .Center }) { mut v =>
+                            v.button_styled("sub-add-$gi", "+ Rule", st_btn, Msg.AddRuleToSubgroup { group_id: sub.id })
+                            v.button_styled("sub-rm-$gi", "×", st_ghost_sub, Msg.RemoveSubgroup { group_id: sub.id })
+                        }
                     }
-                    draw_rule_row(sub.id, sub.rules[ri], sconn, p, p.surface_subtle, "sg-$gi-r-$ri", mut v)
+                    for ri in 0..sub.rules.len() {
+                        let sconn = if ri == 0u64 {
+                            if sub.bool_op is .None { "NOT" } else { "Where" }
+                        } else {
+                            connector_word(sub.bool_op)
+                        }
+                        draw_rule_row(sub.id, sub.rules[ri], sconn, p, p.surface_subtle, "sg-$gi-r-$ri", mut v)
+                    }
                 }
             }
         }
@@ -1000,7 +1089,8 @@ priv fn draw_rule_row(group_id: u64, rule: CriterionRule, conn: str, p: Palette,
     let st_ghost = v.style(style_btn_ghost(p, surface))
     let st_conn = v.style(ui.Style { color: .Some(p.muted_fg), font: font_section() })
 
-    v.row(key_prefix, ui.Box { gap: 6.0, align: .Center }) { mut v =>
+    let st_row_anim = v.style(ui.Style { animate: true, fade_enter: true, fade_exit: true })
+    v.row(key_prefix, ui.Box { gap: 6.0, align: .Center, style: st_row_anim }) { mut v =>
         v.col("$key_prefix-c", ui.Box { w: .Fixed { pt: 44.0 } }) { mut v =>
             v.text("$key_prefix-ct", conn, st_conn)
         }
@@ -1049,14 +1139,14 @@ priv fn draw_scopes_and_filter_bar(s: AppState, p: Palette, mut v: ui.View<Msg>)
                     let lbl = human_folder_label(s.search_scopes[i])
                     v.button_styled("sc-$i", "$lbl ×", st_scope, Msg.RemoveScope { idx: i })
                 }
-                v.button_styled("sc-tog", "+ Folder", st_ghost, Msg.ToggleScopeEditor)
+                v.button_styled("sc-pick", "+ Folder", st_ghost, Msg.PickScopeFolder)
 
                 v.text("excl-lbl", "Skip", st_sec)
                 for i in 0..s.exclude_paths.len() {
                     let lbl = human_folder_label(s.exclude_paths[i])
                     v.button_styled("ex-$i", "$lbl ×", st_excl, Msg.RemoveExclude { idx: i })
                 }
-                v.button_styled("ex-tog", "+ Skip", st_ghost, Msg.ToggleExcludeEditor)
+                v.button_styled("ex-pick", "+ Skip", st_ghost, Msg.PickExcludeFolder)
             }
 
             let pf_on = s.show_post_filter || !s.post_filter.pattern.is_empty()
@@ -1146,7 +1236,8 @@ priv fn draw_results_area(s: AppState, p: Palette, mut v: ui.View<Msg>) {
     }
     draw_hline(p, "res-th-sep", mut v)
 
-    v.scroll("res-list", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+    let st_scroll_fade = v.style(ui.Style { scroll_fade_top: 12u8 })
+    v.scroll("res-list", ui.Box { w: .Fill, h: .Fill, style: st_scroll_fade }) { mut v =>
         for i in 0..s.results.len() {
             let item = s.results[i]
             let is_sel = if s.selected_idx is .Some(si) { si == i } else { false }
@@ -1175,7 +1266,7 @@ priv fn draw_fact_row(key: str, label: str, val: str, p: Palette, mut v: ui.View
 }
 
 priv fn draw_preview_pane(s: AppState, p: Palette, mut v: ui.View<Msg>) {
-    let st_wrap = v.style(ui.Style { bg: .Some(p.sidebar) })
+    let st_wrap = v.style(ui.Style { bg: .Some(p.sidebar), animate: true, fade_enter: true, fade_exit: true })
     let st_pv_hdr = v.style(ui.Style { pad: ui.Insets { left: 16.0, top: 34.0, right: 14.0, bottom: 10.0, specified: true } })
     let st_pv_body = v.style(ui.Style { pad: ui.Insets.xy(16.0, 12.0) })
     let st_title = v.style(ui.Style { color: .Some(p.fg), font: font_title() })
@@ -1255,7 +1346,8 @@ priv fn draw_preview_pane(s: AppState, p: Palette, mut v: ui.View<Msg>) {
                     if pv.lines.is_empty() {
                         v.text("pv-empty", pv.status, st_sec)
                     } else {
-                        v.scroll("pv-lines", ui.Box { w: .Fill, h: .Fill, gap: 2.0 }) { mut v =>
+                        let st_pv_scroll = v.style(ui.Style { scroll_fade_top: 12u8 })
+                        v.scroll("pv-lines", ui.Box { w: .Fill, h: .Fill, gap: 2.0, style: st_pv_scroll }) { mut v =>
                             for li in 0..pv.lines.len() {
                                 let sn = pv.lines[li]
                                 let st = if sn.matched { st_line_hit } else { st_line }
