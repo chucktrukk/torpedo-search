@@ -1,0 +1,36 @@
+namespace torpedo_search;
+
+test "criteria builder UI reducer manages AND/OR groups, templates, and tag classes" {
+    let st = initial_state(move default_store())
+
+    // Add a nested OR group and set a rule value inside it
+    let _ = reduce_pure(mut st, move Msg.SetRuleValue { group_id: 1u64, rule_id: 2u64, value: "budget" })
+    let _ = reduce_pure(mut st, move Msg.AddSubgroup)
+    assert(st.root_group.subgroups.len() == 1u64)
+    let sub_id = st.root_group.subgroups[0].id
+    let sub_rule_id = st.root_group.subgroups[0].rules[0].id
+    let _ = reduce_pure(mut st, move Msg.CycleRuleField { group_id: sub_id, rule_id: sub_rule_id })
+    let _ = reduce_pure(mut st, move Msg.SetRuleValue { group_id: sub_id, rule_id: sub_rule_id, value: "Q4" })
+    assert(st.compiled_query.contains("budget"))
+    assert(st.compiled_query.contains("Q4"))
+
+    // Save current search as a new template
+    let _ = reduce_pure(mut st, move Msg.SetSaveTemplateName { value: "Q4 Budgets" })
+    let eff = reduce_pure(mut st, move Msg.SaveCurrentAsTemplate)
+    assert(eff == 2u8)
+    assert(st.active_title == "Q4 Budgets")
+
+    // Save a custom tag class
+    let _ = reduce_pure(mut st, move Msg.SetNewTagClassName { value: "Legal" })
+    let _ = reduce_pure(mut st, move Msg.SetNewTagClassTags { value: "Contract, NDA, Signed" })
+    let eff2 = reduce_pure(mut st, move Msg.SaveNewTagClass)
+    assert(eff2 == 2u8)
+    let last_tc = st.store.tag_classes[st.store.tag_classes.len() - 1u64]
+    assert(last_tc.name == "Legal")
+    assert(last_tc.tags.len() == 3u64)
+
+    // Toggle light/dark theme
+    assert(!st.dark)
+    let _ = reduce_pure(mut st, move Msg.ToggleTheme)
+    assert(st.dark)
+}

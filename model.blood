@@ -1,0 +1,238 @@
+namespace torpedo_search;
+
+// Core data model for Torpedo Search.
+// Mirrors HoudahSpot's criteria tree, scopes/exclusions, post-query filters,
+// saved templates, and saved tag classes in clean JSON-serializable structs.
+
+@derive(Copy, Eq, Show, std.Json)
+pub enum BoolOp {
+    All
+    Any
+    None
+}
+
+pub fn BoolOp.label(v: BoolOp) -> str {
+    match v {
+        .All => "All"
+        .Any => "Any"
+        .None => "None"
+    }
+}
+
+pub fn BoolOp.next(v: BoolOp) -> BoolOp {
+    match v {
+        .All => .Any
+        .Any => .None
+        .None => .All
+    }
+}
+
+@derive(Copy, Eq, Show, std.Json)
+pub enum CriterionField {
+    Name
+    TextContent
+    Kind
+    Extension
+    Tag
+    ModifiedDate
+    FileSizeKb
+    AnyAttribute
+}
+
+pub fn CriterionField.label(v: CriterionField) -> str {
+    match v {
+        .Name => "Name"
+        .TextContent => "Content"
+        .Kind => "Kind"
+        .Extension => "Extension"
+        .Tag => "Tag"
+        .ModifiedDate => "Modified"
+        .FileSizeKb => "Size (KB)"
+        .AnyAttribute => "Any text"
+    }
+}
+
+pub fn CriterionField.next(v: CriterionField) -> CriterionField {
+    match v {
+        .Name => .TextContent
+        .TextContent => .Kind
+        .Kind => .Extension
+        .Extension => .Tag
+        .Tag => .ModifiedDate
+        .ModifiedDate => .FileSizeKb
+        .FileSizeKb => .AnyAttribute
+        .AnyAttribute => .Name
+    }
+}
+
+pub fn CriterionField.spotlight_attributes(v: CriterionField) -> Vec<str> {
+    match v {
+        .Name => ["kMDItemFSName", "kMDItemDisplayName"]
+        .TextContent => ["kMDItemTextContent"]
+        .Kind => ["kMDItemContentTypeTree"]
+        .Extension => ["kMDItemFSName"]
+        .Tag => ["kMDItemUserTags"]
+        .ModifiedDate => ["kMDItemFSContentChangeDate"]
+        .FileSizeKb => ["kMDItemFSSize"]
+        .AnyAttribute => ["*"]
+    }
+}
+
+@derive(Copy, Eq, Show, std.Json)
+pub enum RelOp {
+    Contains
+    Is
+    IsNot
+    BeginsWith
+    EndsWith
+    GreaterThan
+    LessThan
+    WithinLastDays
+}
+
+pub fn RelOp.label(v: RelOp) -> str {
+    match v {
+        .Contains => "contains"
+        .Is => "is"
+        .IsNot => "is not"
+        .BeginsWith => "starts with"
+        .EndsWith => "ends with"
+        .GreaterThan => "is greater than"
+        .LessThan => "is less than"
+        .WithinLastDays => "within last (days)"
+    }
+}
+
+pub fn RelOp.next(v: RelOp) -> RelOp {
+    match v {
+        .Contains => .Is
+        .Is => .IsNot
+        .IsNot => .BeginsWith
+        .BeginsWith => .EndsWith
+        .EndsWith => .GreaterThan
+        .GreaterThan => .LessThan
+        .LessThan => .WithinLastDays
+        .WithinLastDays => .Contains
+    }
+}
+
+pub fn RelOp.is_negating(v: RelOp) -> bool {
+    v is .IsNot
+}
+
+@derive(Eq, Show, std.Json)
+pub struct CriterionRule {
+    pub id: u64
+    pub enabled: bool = true
+    pub field: CriterionField = .Name
+    pub op: RelOp = .Contains
+    pub value: str = ""
+}
+
+@derive(Eq, Show, std.Json)
+pub struct CriteriaGroup {
+    pub id: u64
+    pub enabled: bool = true
+    pub bool_op: BoolOp = .All
+    pub rules: Vec<CriterionRule> = []
+    pub subgroups: Vec<CriteriaGroup> = []
+}
+
+@derive(Copy, Eq, Show, std.Json)
+pub enum PostFilterMode {
+    Contains
+    Excludes
+    RegexInclude
+    RegexExclude
+}
+
+pub fn PostFilterMode.label(v: PostFilterMode) -> str {
+    match v {
+        .Contains => "Filter text"
+        .Excludes => "Exclude text"
+        .RegexInclude => "Regex match"
+        .RegexExclude => "Regex exclude"
+    }
+}
+
+pub fn PostFilterMode.next(v: PostFilterMode) -> PostFilterMode {
+    match v {
+        .Contains => .Excludes
+        .Excludes => .RegexInclude
+        .RegexInclude => .RegexExclude
+        .RegexExclude => .Contains
+    }
+}
+
+@derive(Eq, Show, std.Json)
+pub struct PostFilter {
+    pub enabled: bool = true
+    pub mode: PostFilterMode = .Contains
+    pub pattern: str = ""
+}
+
+@derive(Eq, Show, std.Json)
+pub struct TagClass {
+    pub name: str
+    pub tags: Vec<str>
+    pub match_all: bool = false
+}
+
+@derive(Eq, Show, std.Json)
+pub struct SearchTemplate {
+    pub name: str
+    pub quick_query: str = ""
+    pub root_group: CriteriaGroup
+    pub search_scopes: Vec<str> = []
+    pub exclude_paths: Vec<str> = []
+    pub active_tags: Vec<str> = []
+    pub post_filter: PostFilter = PostFilter {}
+    pub max_results: u64 = 250u64
+}
+
+@derive(Eq, Show, std.Json)
+pub struct SavedStore {
+    pub templates: Vec<SearchTemplate> = []
+    pub tag_classes: Vec<TagClass> = []
+}
+
+@derive(Eq, Show)
+pub struct ParsedToken {
+    pub label: str
+    pub clause: str
+    pub negated: bool = false
+}
+
+@derive(Eq, Show)
+pub struct ParsedQuickQuery {
+    pub spotlight_query: str
+    pub highlight_terms: Vec<str>
+    pub tokens: Vec<ParsedToken>
+}
+
+@derive(Eq, Show)
+pub struct SearchResult {
+    pub path: str
+    pub name: str
+    pub parent_dir: str
+    pub ext: str
+    pub size_bytes: u64 = 0u64
+    pub modified: str = ""
+    pub tags: Vec<str> = []
+}
+
+@derive(Eq, Show)
+pub struct PreviewSnippet {
+    pub line_no: u64
+    pub text: str
+    pub matched: bool = false
+}
+
+@derive(Eq, Show)
+pub struct FilePreview {
+    pub path: str
+    pub status: str = ""
+    pub source: str = ""
+    pub lines: Vec<PreviewSnippet> = []
+    pub match_count: u64 = 0u64
+}

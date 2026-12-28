@@ -1,0 +1,304 @@
+namespace torpedo_search;
+
+// macOS Spotlight execution (mdfind), file metadata enrichment (stat / mdls),
+// and text content preview extraction (plain text fast path + mdimport -t -d3 fallback).
+
+priv fn split_basename_and_dir(path: str) -> (str, str, str) {
+    let norm = std.path.normalize(path)
+    let parent = std.path.parent(norm) catch { _ => "/" }
+    let name = norm.clone()
+    let last_slash: u64 = 0u64
+    let found = false
+    for i in 0..norm.len() {
+        if norm.byte(i) == 47u8 {
+            last_slash = i
+            found = true
+        }
+    }
+    if found && last_slash + 1u64 < norm.len() {
+        name = norm[(last_slash + 1u64)..norm.len()].clone()
+    }
+    let ext = ""
+    let last_dot: u64 = 0u64
+    let dot_found = false
+    for i in 0..name.len() {
+        if name.byte(i) == 46u8 {
+            last_dot = i
+            dot_found = true
+        }
+    }
+    if dot_found && last_dot > 0u64 && last_dot + 1u64 < name.len() {
+        ext = ascii_lower(name[(last_dot + 1u64)..name.len()].clone())
+    }
+    (move name, move parent, move ext)
+}
+
+pub fn format_size(bytes: u64) -> str {
+    if bytes == 0u64 { return "—" }
+    if bytes < 1024u64 { return "$bytes B" }
+    let kb = bytes / 1024u64
+    if kb < 1024u64 { return "$kb KB" }
+    let mb = kb / 1024u64
+    if mb < 1024u64 { return "$mb MB" }
+    let gb = mb / 1024u64
+    "$gb GB"
+}
+
+pub fn run_spotlight_search(
+    spotlight_query: str,
+    search_scopes: Vec<str>,
+    exclude_paths: Vec<str>,
+    post_filter: PostFilter,
+    max_results: u64,
+) -> Vec<SearchResult> needs { std.sys.Env, std.sys.Process } fails { std.sys.IoError, regex.Refused } {
+    let q = spotlight_query.trim()
+    if q.is_empty() {
+        return []
+    }
+
+    let home = std.sys.Env.var("HOME") ?? ""
+    let expanded_scopes: Vec<str> = []
+    for s in search_scopes {
+        let t = s.trim()
+        if !t.is_empty() {
+            expanded_scopes.push(expand_tilde(t, home))
+        }
+    }
+    let expanded_excludes: Vec<str> = []
+    for e in exclude_paths {
+        let t = e.trim()
+        if !t.is_empty() {
+            expanded_excludes.push(expand_tilde(t, home))
+        }
+    }
+
+    let cmd = std.sys.command("/usr/bin/mdfind")
+    for sc in expanded_scopes {
+        cmd.args.push("-onlyin")
+        cmd.args.push(sc.clone())
+    }
+    cmd.args.push(q)
+    cmd.stdout = .Capture
+    cmd.stderr = .Capture
+    cmd.timeout_ns = 12_000_000_000u64
+
+    let out = std.sys.Process.run(cmd) catch {
+        std.sys.Nonzero { .. } => return []
+        _ => ?
+    }
+
+    let raw_lines = out.stdout.lines()
+    let cap = if max_results == 0u64 { 250u64 } else { max_results }
+    let items: Vec<SearchResult> = []
+    for line in raw_lines {
+        let p = line.trim()
+        if p.is_empty() { continue }
+        if is_path_excluded(p, expanded_excludes, expanded_scopes) { continue }
+        let (name, parent, ext) = split_basename_and_dir(p)
+        items.push(SearchResult {
+            path: move p
+            name: move name
+            parent_dir: move parent
+            ext: move ext
+        })
+        if items.len() >= cap * 2u64 { break }
+    }
+
+    let filtered = apply_post_filter(items, post_filter)?
+    if filtered.len() > cap {
+        return filtered.slice(0u64, cap)
+    }
+    filtered
+}
+
+priv fn is_plain_text_ext(ext: str) -> bool {
+    match ext {
+        "txt" => true
+        "md" => true
+        "markdown" => true
+        "json" => true
+        "toml" => true
+        "yaml" => true
+        "yml" => true
+        "xml" => true
+        "html" => true
+        "css" => true
+        "js" => true
+        "ts" => true
+        "tsx" => true
+        "jsx" => true
+        "blood" => true
+        "rs" => true
+        "py" => true
+        "swift" => true
+        "c" => true
+        "h" => true
+        "m" => true
+        "sh" => true
+        "zsh" => true
+        "csv" => true
+        "log" => true
+        "sql" => true
+        "env" => true
+        _ => false
+    }
+}
+
+priv fn line_matches_any(line: str, terms: Vec<str>) -> bool {
+    if terms.is_empty() { return false }
+    let low = ascii_lower(line)
+    for t in terms {
+        let nt = ascii_lower(t.trim())
+        if !nt.is_empty() && low.contains(nt) {
+            return true
+        }
+    }
+    false
+}
+
+pub fn build_preview_snippets(text: str, highlight_terms: Vec<str>, max_lines: u64) -> (Vec<PreviewSnippet>, u64) {
+    let raw_lines = text.lines()
+    let out: Vec<PreviewSnippet> = []
+    let match_count: u64 = 0u64
+    let matched_indices: Vec<u64> = []
+
+    for idx in 0..raw_lines.len() {
+        if line_matches_any(raw_lines[idx], highlight_terms) {
+            match_count += 1u64
+            matched_indices.push(idx)
+        }
+    }
+
+    if !matched_indices.is_empty() {
+        // Show context around matched lines first so hits are immediately visible.
+        let shown: Vec<u64> = []
+        for m_idx in matched_indices {
+            let start = if m_idx > 0u64 { m_idx - 1u64 } else { 0u64 }
+            let end = if m_idx + 2u64 < raw_lines.len() { m_idx + 2u64 } else { raw_lines.len() }
+            for k in start..end {
+                if !shown.contains(k) {
+                    shown.push(k)
+                    let clipped = clip_line(raw_lines[k], 140u64)
+                    out.push(PreviewSnippet {
+                        line_no: k + 1u64
+                        text: move clipped
+                        matched: line_matches_any(raw_lines[k], highlight_terms)
+                    })
+                    if out.len() >= max_lines { return (move out, match_count) }
+                }
+            }
+        }
+        return (move out, match_count)
+    }
+
+    let limit = if raw_lines.len() < max_lines { raw_lines.len() } else { max_lines }
+    for idx in 0..limit {
+        let clipped = clip_line(raw_lines[idx], 140u64)
+        out.push(PreviewSnippet {
+            line_no: idx + 1u64
+            text: move clipped
+            matched: false
+        })
+    }
+    (move out, 0u64)
+}
+
+priv fn clip_line(s: str, max_bytes: u64) -> str {
+    if s.len() <= max_bytes { return s.clone() }
+    let cut = s.floor_char_boundary(max_bytes)
+    let prefix = s[0..cut].clone()
+    "$prefix..."
+}
+
+pub fn extract_file_preview(
+    path: str,
+    highlight_terms: Vec<str>,
+) -> FilePreview needs { std.sys.Fs, std.sys.Process } {
+    let (_, _, ext) = split_basename_and_dir(path)
+
+    // Fast path: direct read for plain text / code / markdown files
+    if is_plain_text_ext(ext) {
+        let text = std.sys.Fs.read_text(path) catch { _ => "" }
+        if !text.is_empty() {
+            let (snippets, hits) = build_preview_snippets(text, highlight_terms, 40u64)
+            return FilePreview {
+                path: path.clone()
+                status: "Ready"
+                source: "Direct text"
+                lines: move snippets
+                match_count: hits
+            }
+        }
+    }
+
+    // Fallback: Spotlight mdimport -t -d3 (same strategy as HoudahSpot's spotlightTextContentOfFile:)
+    let cmd = std.sys.command("/usr/bin/mdimport")
+    cmd.args.push("-t")
+    cmd.args.push("-d3")
+    cmd.args.push(path.clone())
+    cmd.stdout = .Capture
+    cmd.stderr = .Capture
+    cmd.timeout_ns = 4_000_000_000u64
+
+    let out = std.sys.Process.run(cmd) catch {
+        _ => return FilePreview {
+            path: path.clone()
+            status: "No text preview available"
+            source: "None"
+            lines: []
+            match_count: 0u64
+        }
+    }
+    let combined = "${out.stdout}\n${out.stderr}"
+    let text_body = extract_mdimport_text(combined)
+    if text_body.is_empty() {
+        return FilePreview {
+            path: path.clone()
+            status: "No extracted text"
+            source: "mdimport"
+            lines: []
+            match_count: 0u64
+        }
+    }
+    let (snippets, hits) = build_preview_snippets(text_body, highlight_terms, 40u64)
+    FilePreview {
+        path: path.clone()
+        status: "Ready"
+        source: "Spotlight importer"
+        lines: move snippets
+        match_count: hits
+    }
+}
+
+priv fn extract_mdimport_text(raw: str) -> str {
+    let marker = "kMDItemTextContent = \""
+    let pos = try raw.find(marker)
+    if pos is .Ok(start_idx) {
+        let content_start = start_idx + marker.len()
+        if content_start < raw.len() {
+            let rest = raw[content_start..raw.len()].clone()
+            let end_pos = try rest.find("\";")
+            let body = if end_pos is .Ok(e) {
+                rest[0..e].clone()
+            } else {
+                rest
+            }
+            let unescaped = body.replace("\\n", "\n").replace("\\\"", "\"")
+            return unescaped
+        }
+    }
+    ""
+}
+
+pub fn open_in_default_app(path: str) needs { std.sys.Process } {
+    let cmd = std.sys.command("/usr/bin/open")
+    cmd.args.push(path.clone())
+    let _: Option<std.sys.Output> = try std.sys.Process.run(cmd)
+}
+
+pub fn reveal_in_finder(path: str) needs { std.sys.Process } {
+    let cmd = std.sys.command("/usr/bin/open")
+    cmd.args.push("-R")
+    cmd.args.push(path.clone())
+    let _: Option<std.sys.Output> = try std.sys.Process.run(cmd)
+}

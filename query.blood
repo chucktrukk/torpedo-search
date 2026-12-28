@@ -1,0 +1,293 @@
+namespace torpedo_search;
+
+// Spotlight query compiler (nested All/Any/None groups + De Morgan negation),
+// HoudahSpot-style path exclusion matcher (inner search scopes override outer exclusions),
+// and post-query regex/text result filtering.
+
+priv fn compile_single_attr(attr: str, field: CriterionField, op: RelOp, raw_val: str) -> str {
+    let val = raw_val.trim()
+    if val.is_empty() { return "" }
+
+    if field is .Kind {
+        let uti = escape_md_string(kind_to_uti(val))
+        return match op {
+            .IsNot => "$attr != \"$uti\""
+            _ => "$attr == \"$uti\""
+        }
+    }
+
+    if field is .Extension {
+        let clean = if val.starts_with(".") { val[1..val.len()].clone() } else { val.clone() }
+        let esc = escape_md_string(clean)
+        return match op {
+            .IsNot => "$attr != \"*.$esc\"c"
+            _ => "$attr == \"*.$esc\"c"
+        }
+    }
+
+    if field is .ModifiedDate {
+        if op is .WithinLastDays {
+            if date_macro_to_clause(val) is .Some(c) { return c }
+        }
+        if date_macro_to_clause(val) is .Some(c) { return c }
+        return ""
+    }
+
+    if field is .FileSizeKb {
+        let parsed: Option<u64> = try std.num.parse_u64(val)
+        if parsed is .Some(kb) {
+            let bytes = kb * 1024u64
+            return match op {
+                .GreaterThan => "$attr > $bytes"
+                .LessThan => "$attr < $bytes"
+                .IsNot => "$attr != $bytes"
+                _ => "$attr == $bytes"
+            }
+        }
+        return ""
+    }
+
+    let esc = escape_md_string(val)
+    match op {
+        .Contains => "$attr == \"*$esc*\"cd"
+        .Is => "$attr == \"$esc\"cd"
+        .IsNot => "$attr != \"$esc\"cd"
+        .BeginsWith => "$attr == \"$esc*\"cd"
+        .EndsWith => "$attr == \"*$esc\"cd"
+        .GreaterThan => "$attr > \"$esc\""
+        .LessThan => "$attr < \"$esc\""
+        .WithinLastDays => "$attr == \"*$esc*\"cd"
+    }
+}
+
+pub fn compile_rule(rule: CriterionRule) -> str {
+    if !rule.enabled { return "" }
+    let val = rule.value.trim()
+    if val.is_empty() { return "" }
+
+    let attrs = rule.field.spotlight_attributes()
+    let parts: Vec<str> = []
+    for attr in attrs {
+        let c = compile_single_attr(attr, rule.field, rule.op, val)
+        if !c.is_empty() {
+            parts.push(move c)
+        }
+    }
+    if parts.is_empty() { return "" }
+    if parts.len() == 1u64 { return parts[0].clone() }
+
+    // De Morgan's law (matching HoudahSpot's QueryCriterionItem::queryString):
+    // positive multi-attribute joins with ||, negating joins with &&.
+    let sep = if rule.op.is_negating() { " && " } else { " || " }
+    let joined = std.text.join(parts, sep)
+    "($joined)"
+}
+
+pub fn compile_group(group: CriteriaGroup) -> str {
+    if !group.enabled { return "" }
+    let parts: Vec<str> = []
+
+    for r in group.rules {
+        let rc = compile_rule(r)
+        if !rc.is_empty() {
+            parts.push(move rc)
+        }
+    }
+    for sub in group.subgroups {
+        let sc = compile_group(sub)
+        if !sc.is_empty() {
+            parts.push(move sc)
+        }
+    }
+
+    if parts.is_empty() { return "" }
+
+    match group.bool_op {
+        .All => {
+            if parts.len() == 1u64 { return parts[0].clone() }
+            let joined = std.text.join(parts, " && ")
+            "($joined)"
+        }
+        .Any => {
+            if parts.len() == 1u64 { return parts[0].clone() }
+            let joined = std.text.join(parts, " || ")
+            "($joined)"
+        }
+        .None => {
+            let joined = std.text.join(parts, " || ")
+            "!($joined)"
+        }
+    }
+}
+
+pub fn compile_tags_clause(active_tags: Vec<str>, match_all: bool) -> str {
+    let parts: Vec<str> = []
+    for t in active_tags {
+        let clean = t.trim()
+        if !clean.is_empty() {
+            let esc = escape_md_string(clean)
+            parts.push("kMDItemUserTags == \"$esc\"cd")
+        }
+    }
+    if parts.is_empty() { return "" }
+    if parts.len() == 1u64 { return parts[0].clone() }
+    let sep = if match_all { " && " } else { " || " }
+    let joined = std.text.join(parts, sep)
+    "($joined)"
+}
+
+pub fn build_combined_spotlight_query(
+    quick_query: str,
+    root_group: CriteriaGroup,
+    active_tags: Vec<str>,
+    tags_match_all: bool,
+) -> (str, ParsedQuickQuery) {
+    let parsed = parse_quick_query(quick_query)
+    let clauses: Vec<str> = []
+    if !parsed.spotlight_query.is_empty() {
+        clauses.push(parsed.spotlight_query.clone())
+    }
+    let tree_clause = compile_group(root_group)
+    if !tree_clause.is_empty() {
+        clauses.push(move tree_clause)
+    }
+    let tag_clause = compile_tags_clause(active_tags, tags_match_all)
+    if !tag_clause.is_empty() {
+        clauses.push(move tag_clause)
+    }
+    let combined = if clauses.is_empty() {
+        ""
+    } else if clauses.len() == 1u64 {
+        clauses[0].clone()
+    } else {
+        std.text.join(clauses, " && ")
+    }
+    (move combined, move parsed)
+}
+
+pub fn collect_highlight_terms(parsed: ParsedQuickQuery, root_group: CriteriaGroup) -> Vec<str> {
+    let out: Vec<str> = []
+    for t in parsed.highlight_terms {
+        if !t.is_empty() && !out.contains(t) {
+            out.push(t.clone())
+        }
+    }
+    collect_group_terms(root_group, mut out)
+    out
+}
+
+priv fn collect_group_terms(group: CriteriaGroup, mut out: Vec<str>) {
+    if !group.enabled || group.bool_op is .None { return }
+    for r in group.rules {
+        if r.enabled && !r.op.is_negating() {
+            if r.field is .TextContent || r.field is .Name || r.field is .AnyAttribute {
+                let v = r.value.trim()
+                if !v.is_empty() && !out.contains(v) {
+                    out.push(move v)
+                }
+            }
+        }
+    }
+    for sub in group.subgroups {
+        collect_group_terms(sub, mut out)
+    }
+}
+
+priv fn ensure_trailing_slash(p: str) -> str {
+    let norm = std.path.normalize(p)
+    if norm == "/" { return "/" }
+    if norm.ends_with("/") { norm } else { "$norm/" }
+}
+
+priv fn path_is_inside(candidate: str, folder: str) -> bool {
+    let norm_c = std.path.normalize(candidate)
+    let norm_f = std.path.normalize(folder)
+    if norm_c == norm_f { return true }
+    let prefix = ensure_trailing_slash(norm_f)
+    norm_c.starts_with(prefix)
+}
+
+// Mirrors HHMetadataQuery::createPathFilterPredicateWithFilterPaths:searchScopes:
+// A path is excluded if it sits inside an exclude_path, UNLESS an explicit search_scope
+// sits strictly inside that same exclude_path and contains the candidate path.
+pub fn is_path_excluded(
+    candidate: str,
+    exclude_paths: Vec<str>,
+    search_scopes: Vec<str>,
+) -> bool {
+    for excl in exclude_paths {
+        let excl_trim = excl.trim()
+        if excl_trim.is_empty() { continue }
+        if !path_is_inside(candidate, excl_trim) { continue }
+
+        let overridden = false
+        for scope in search_scopes {
+            let scope_trim = scope.trim()
+            if scope_trim.is_empty() { continue }
+            let norm_s = std.path.normalize(scope_trim)
+            let norm_e = std.path.normalize(excl_trim)
+            if norm_s == norm_e {
+                overridden = true
+                break
+            }
+            if path_is_inside(norm_s, norm_e) && path_is_inside(candidate, norm_s) {
+                overridden = true
+                break
+            }
+        }
+        if !overridden {
+            return true
+        }
+    }
+    false
+}
+
+pub fn apply_post_filter(results: Vec<SearchResult>, filter: PostFilter) -> Vec<SearchResult> fails { regex.Refused } {
+    let pat = filter.pattern.trim()
+    if !filter.enabled || pat.is_empty() {
+        return results.clone()
+    }
+
+    match filter.mode {
+        .Contains => {
+            let needle = ascii_lower(pat)
+            let out: Vec<SearchResult> = []
+            for item in results {
+                if ascii_lower(item.name).contains(needle) || ascii_lower(item.path).contains(needle) {
+                    out.push(item.clone())
+                }
+            }
+            out
+        }
+        .Excludes => {
+            let needle = ascii_lower(pat)
+            let out: Vec<SearchResult> = []
+            for item in results {
+                if !ascii_lower(item.name).contains(needle) && !ascii_lower(item.path).contains(needle) {
+                    out.push(item.clone())
+                }
+            }
+            out
+        }
+        .RegexInclude => {
+            let m = regex.Matcher.compile(pat, regex.CompileOptions {})?
+            let out: Vec<SearchResult> = []
+            for item in results {
+                if regex.find(m, item.name).is_some() || regex.find(m, item.path).is_some() {
+                    out.push(item.clone())
+                }
+            }
+            out
+        }
+        .RegexExclude => {
+            let m = regex.Matcher.compile(pat, regex.CompileOptions {})?
+            let out: Vec<SearchResult> = []
+            for item in results {
+                if regex.find(m, item.name).is_none() && regex.find(m, item.path).is_none() {
+                    out.push(item.clone())
+                }
+            }
+            out
+        }
+    }
+}

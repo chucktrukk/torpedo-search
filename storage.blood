@@ -1,0 +1,133 @@
+namespace torpedo_search;
+
+// Persistence for saved templates and saved tag classes under ~/.config/torpedo-search/store.json
+
+pub fn default_templates() -> Vec<SearchTemplate> {
+    [
+        SearchTemplate {
+            name: "Recent Files"
+            quick_query: "modified:7d"
+            root_group: CriteriaGroup { id: 1u64, bool_op: .All, rules: [], subgroups: [] }
+            search_scopes: ["~"]
+            exclude_paths: ["~/Library"]
+            active_tags: []
+        },
+        SearchTemplate {
+            name: "PDF Documents"
+            quick_query: "kind:pdf"
+            root_group: CriteriaGroup {
+                id: 1u64
+                bool_op: .All
+                rules: [
+                    CriterionRule { id: 2u64, field: .Kind, op: .Is, value: "pdf" }
+                ]
+                subgroups: []
+            }
+            search_scopes: ["~"]
+            exclude_paths: ["~/Library"]
+            active_tags: []
+        },
+        SearchTemplate {
+            name: "Markdown Notes"
+            quick_query: ""
+            root_group: CriteriaGroup {
+                id: 1u64
+                bool_op: .Any
+                rules: [
+                    CriterionRule { id: 2u64, field: .Extension, op: .Is, value: "md" },
+                    CriterionRule { id: 3u64, field: .Extension, op: .Is, value: "txt" }
+                ]
+                subgroups: []
+            }
+            search_scopes: ["~"]
+            exclude_paths: ["~/Library"]
+            active_tags: []
+        },
+        SearchTemplate {
+            name: "Tagged Files"
+            quick_query: ""
+            root_group: CriteriaGroup { id: 1u64, bool_op: .All, rules: [], subgroups: [] }
+            search_scopes: ["~"]
+            exclude_paths: ["~/Library"]
+            active_tags: ["Work"]
+        },
+        SearchTemplate {
+            name: "Large Media"
+            quick_query: ""
+            root_group: CriteriaGroup {
+                id: 1u64
+                bool_op: .All
+                rules: [
+                    CriterionRule { id: 2u64, field: .FileSizeKb, op: .GreaterThan, value: "10240" }
+                ]
+                subgroups: [
+                    CriteriaGroup {
+                        id: 3u64
+                        bool_op: .Any
+                        rules: [
+                            CriterionRule { id: 4u64, field: .Kind, op: .Is, value: "video" },
+                            CriterionRule { id: 5u64, field: .Kind, op: .Is, value: "image" }
+                        ]
+                        subgroups: []
+                    }
+                ]
+            }
+            search_scopes: ["~"]
+            exclude_paths: ["~/Library"]
+            active_tags: []
+        },
+    ]
+}
+
+pub fn default_tag_classes() -> Vec<TagClass> {
+    [
+        TagClass { name: "Work", tags: ["Work", "Client", "Urgent"], match_all: false },
+        TagClass { name: "Finance", tags: ["Tax", "Invoice", "Receipt"], match_all: false },
+        TagClass { name: "Review", tags: ["Draft", "Review", "Final"], match_all: false },
+    ]
+}
+
+pub fn default_store() -> SavedStore {
+    SavedStore {
+        templates: default_templates()
+        tag_classes: default_tag_classes()
+    }
+}
+
+pub fn expand_tilde(path: str, home: str) -> str {
+    if home.is_empty() { return path.clone() }
+    if path == "~" { return home.clone() }
+    if path.starts_with("~/") {
+        let rest = path[1..path.len()].clone()
+        return "$home$rest"
+    }
+    path.clone()
+}
+
+pub fn store_file_path() -> str needs { std.sys.Env } {
+    let home = std.sys.Env.var("HOME") ?? "/tmp"
+    "$home/.config/torpedo-search/store.json"
+}
+
+pub fn load_store() -> SavedStore needs { std.sys.Env, std.sys.Fs } {
+    let p = store_file_path()
+    let exists = std.sys.Fs.exists(p) catch { _ => false }
+    if !exists {
+        return default_store()
+    }
+    let text = std.sys.Fs.read_text(p) catch { _ => "" }
+    if text.is_empty() {
+        return default_store()
+    }
+    std.json.decode<SavedStore>(text) catch { _ => default_store() }
+}
+
+pub fn save_store(store: SavedStore) -> bool needs { std.sys.Env, std.sys.Fs } {
+    let home = std.sys.Env.var("HOME") ?? "/tmp"
+    let dir = "$home/.config/torpedo-search"
+    let _ = try std.sys.Fs.make_dir_all(dir)
+    let encoded = std.json.encode<SavedStore>(store)
+    let pretty = std.json.format_pretty(encoded) catch { _ => encoded }
+    let ok = try std.sys.write_text("$dir/store.json", pretty)
+    ok.is_ok()
+}

@@ -1,0 +1,254 @@
+namespace torpedo_search;
+
+// Quick search bar parser inspired by HoudahSpot's HHQueryParser.
+// Supports shorthand tokens (kind:, ext:, name:, content:, tag:, modified:, in:),
+// quoted phrases, leading '-' negation, and OR combinators.
+
+pub fn escape_md_string(raw: str) -> str {
+    let out = raw.replace("\\", "\\\\")
+    out.replace("\"", "\\\"")
+}
+
+pub fn ascii_lower(s: str) -> str {
+    let b = std.bytes.Bytes.with_capacity(s.len())
+    for i in 0..s.len() {
+        let ch = s.byte(i)
+        if ch >= 65u8 && ch <= 90u8 {
+            b.push_byte(ch + 32u8)
+        } else {
+            b.push_byte(ch)
+        }
+    }
+    b.to_str() catch { _ => s.clone() }
+}
+
+pub fn kind_to_uti(kind_raw: str) -> str {
+    let k = ascii_lower(kind_raw.trim())
+    match k {
+        "pdf" => "com.adobe.pdf"
+        "image" => "public.image"
+        "images" => "public.image"
+        "photo" => "public.image"
+        "video" => "public.movie"
+        "movie" => "public.movie"
+        "audio" => "public.audio"
+        "music" => "public.audio"
+        "markdown" => "net.daringfireball.markdown"
+        "md" => "net.daringfireball.markdown"
+        "text" => "public.plain-text"
+        "code" => "public.source-code"
+        "source" => "public.source-code"
+        "folder" => "public.folder"
+        "app" => "com.apple.application-bundle"
+        "application" => "com.apple.application-bundle"
+        "archive" => "public.archive"
+        "zip" => "public.zip-archive"
+        "mail" => "com.apple.mail.emlx"
+        "email" => "com.apple.mail.emlx"
+        "spreadsheet" => "public.spreadsheet"
+        "presentation" => "public.presentation"
+        "doc" => "public.content"
+        "document" => "public.content"
+        _ => kind_raw.trim()
+    }
+}
+
+pub fn date_macro_to_clause(val_raw: str) -> Option<str> {
+    let v = ascii_lower(val_raw.trim())
+    if v == "today" {
+        return .Some("kMDItemFSContentChangeDate >= $$time.today")
+    }
+    if v == "yesterday" {
+        return .Some("(kMDItemFSContentChangeDate >= $$time.yesterday && kMDItemFSContentChangeDate < $$time.today)")
+    }
+    if v == "thisweek" || v == "week" {
+        return .Some("kMDItemFSContentChangeDate >= $$time.this_week")
+    }
+    if v == "lastweek" {
+        return .Some("kMDItemFSContentChangeDate >= $$time.today(-7)")
+    }
+    if v == "thismonth" || v == "month" {
+        return .Some("kMDItemFSContentChangeDate >= $$time.this_month")
+    }
+    if v == "lastmonth" {
+        return .Some("kMDItemFSContentChangeDate >= $$time.today(-30)")
+    }
+    if v == "thisyear" || v == "year" {
+        return .Some("kMDItemFSContentChangeDate >= $$time.this_year")
+    }
+    if v.ends_with("d") && v.len() > 1u64 {
+        let num_str = v[0..(v.len() - 1u64)].clone()
+        let parsed: Option<u64> = try std.num.parse_u64(num_str)
+        if parsed is .Some(days) {
+            return .Some("kMDItemFSContentChangeDate >= $$time.today(-${days})")
+        }
+    }
+    let plain: Option<u64> = try std.num.parse_u64(v)
+    if plain is .Some(days) {
+        return .Some("kMDItemFSContentChangeDate >= $$time.today(-${days})")
+    }
+    .None
+}
+
+priv struct RawTok {
+    text: str
+    quoted: bool
+}
+
+priv fn tokenize_quick_query(input: str) -> Vec<RawTok> {
+    let out: Vec<RawTok> = []
+    let n = input.len()
+    let i: u64 = 0u64
+    while i < n {
+        while i < n && (input.byte(i) == 32u8 || input.byte(i) == 9u8 || input.byte(i) == 10u8) {
+            i += 1u64
+        }
+        if i >= n { break }
+
+        let buf = std.bytes.Bytes.new()
+        let quoted = false
+        if input.byte(i) == 34u8 {
+            quoted = true
+            i += 1u64
+            while i < n && input.byte(i) != 34u8 {
+                if input.byte(i) == 92u8 && i + 1u64 < n {
+                    i += 1u64
+                }
+                buf.push_byte(input.byte(i))
+                i += 1u64
+            }
+            if i < n && input.byte(i) == 34u8 { i += 1u64 }
+        } else {
+            while i < n && input.byte(i) != 32u8 && input.byte(i) != 9u8 && input.byte(i) != 10u8 {
+                if input.byte(i) == 34u8 {
+                    quoted = true
+                    i += 1u64
+                    while i < n && input.byte(i) != 34u8 {
+                        if input.byte(i) == 92u8 && i + 1u64 < n {
+                            i += 1u64
+                        }
+                        buf.push_byte(input.byte(i))
+                        i += 1u64
+                    }
+                    if i < n && input.byte(i) == 34u8 { i += 1u64 }
+                } else {
+                    buf.push_byte(input.byte(i))
+                    i += 1u64
+                }
+            }
+        }
+        let s = buf.to_str() catch { _ => "" }
+        if !s.is_empty() {
+            out.push(RawTok { text: move s, quoted: quoted })
+        }
+    }
+    out
+}
+
+pub fn parse_quick_query(input: str) -> ParsedQuickQuery {
+    let raw_toks = tokenize_quick_query(input)
+    let clauses: Vec<str> = []
+    let ops: Vec<str> = []
+    let highlights: Vec<str> = []
+    let parsed_tokens: Vec<ParsedToken> = []
+    let pending_op = "&&"
+
+    for tok in raw_toks {
+        if !tok.quoted && (tok.text == "OR" || tok.text == "||") {
+            pending_op = "||"
+            continue
+        }
+        if !tok.quoted && (tok.text == "AND" || tok.text == "&&") {
+            pending_op = "&&"
+            continue
+        }
+
+        let negated = false
+        let body = tok.text.clone()
+        if !tok.quoted && body.starts_with("-") && body.len() > 1u64 {
+            negated = true
+            body = body[1..body.len()].clone()
+        }
+
+        let clause = ""
+        let label = if negated { "-$body" } else { body.clone() }
+        let colon = try body.find(":")
+        if !tok.quoted && colon is .Ok(pos) && pos > 0u64 && pos + 1u64 < body.len() {
+            let key = ascii_lower(body[0..pos].clone())
+            let val = body[(pos + 1u64)..body.len()].clone()
+            let esc = escape_md_string(val)
+            if key == "kind" || key == "type" {
+                let uti = escape_md_string(kind_to_uti(val))
+                clause = "kMDItemContentTypeTree == \"$uti\""
+            } else if key == "ext" {
+                let clean = if val.starts_with(".") { val[1..val.len()].clone() } else { val.clone() }
+                let e = escape_md_string(clean)
+                clause = "kMDItemFSName == \"*.$e\"c"
+            } else if key == "name" || key == "file" {
+                clause = "(kMDItemFSName == \"*$esc*\"cd || kMDItemDisplayName == \"*$esc*\"cd)"
+                if !negated { highlights.push(val.clone()) }
+            } else if key == "content" || key == "text" {
+                clause = "kMDItemTextContent == \"*$esc*\"cd"
+                if !negated { highlights.push(val.clone()) }
+            } else if key == "tag" || key == "tags" {
+                clause = "kMDItemUserTags == \"$esc\"cd"
+            } else if key == "modified" || key == "mod" || key == "in" || key == "date" {
+                if date_macro_to_clause(val) is .Some(dc) {
+                    clause = move dc
+                } else {
+                    clause = "kMDItemTextContent == \"*$esc*\"cd"
+                }
+            } else if key == "size>" {
+                let parsed: Option<u64> = try std.num.parse_u64(val)
+                if parsed is .Some(kb) {
+                    let bytes = kb * 1024u64
+                    clause = "kMDItemFSSize > $bytes"
+                }
+            } else {
+                let full_esc = escape_md_string(body)
+                clause = "(kMDItemFSName == \"*$full_esc*\"cd || kMDItemTextContent == \"*$full_esc*\"cd)"
+                if !negated { highlights.push(body.clone()) }
+            }
+        } else {
+            let esc = escape_md_string(body)
+            if tok.quoted {
+                clause = "(kMDItemFSName == \"*$esc*\"cd || kMDItemTextContent == \"*$esc*\"cd)"
+            } else {
+                clause = "(kMDItemFSName == \"*$esc*\"cd || kMDItemDisplayName == \"*$esc*\"cd || kMDItemTextContent == \"*$esc*\"cd)"
+            }
+            if !negated { highlights.push(body.clone()) }
+        }
+
+        if !clause.is_empty() {
+            let final_clause = if negated { "!($clause)" } else { clause }
+            if !clauses.is_empty() {
+                ops.push(pending_op.clone())
+            }
+            clauses.push(final_clause.clone())
+            parsed_tokens.push(ParsedToken {
+                label: move label
+                clause: move final_clause
+                negated: negated
+            })
+            pending_op = "&&"
+        }
+    }
+
+    let combined = std.bytes.Bytes.new()
+    for idx in 0..clauses.len() {
+        if idx > 0u64 {
+            combined.push_str(" ")
+            combined.push_str(ops[idx - 1u64])
+            combined.push_str(" ")
+        }
+        combined.push_str(clauses[idx])
+    }
+    let query_str = combined.to_str() catch { _ => "" }
+    let wrapped = if clauses.len() > 1u64 { "($query_str)" } else { query_str }
+
+    ParsedQuickQuery {
+        spotlight_query: move wrapped
+        highlight_terms: move highlights
+        tokens: move parsed_tokens
+    }
+}

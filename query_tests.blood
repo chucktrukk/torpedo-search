@@ -1,0 +1,92 @@
+namespace torpedo_search;
+
+test "quick query parses shorthand, quotes, negation, and OR" {
+    let parsed = parse_quick_query("kind:pdf modified:7d \"quarterly report\" -draft OR tag:Tax")
+    assert(parsed.tokens.len() == 5u64)
+    assert(parsed.spotlight_query.contains("kMDItemContentTypeTree == \"com.adobe.pdf\""))
+    assert(parsed.spotlight_query.contains("kMDItemFSContentChangeDate >= $$time.today(-7)"))
+    assert(parsed.spotlight_query.contains("quarterly report"))
+    assert(parsed.spotlight_query.contains("!(("))
+    assert(parsed.spotlight_query.contains("|| kMDItemUserTags == \"Tax\"cd"))
+    assert(parsed.highlight_terms.contains("quarterly report"))
+    assert(!parsed.highlight_terms.contains("draft"))
+}
+
+test "criteria tree compiles nested AND / OR / NONE and De Morgan negation" {
+    let root = CriteriaGroup {
+        id: 1u64
+        bool_op: .All
+        rules: [
+            CriterionRule { id: 2u64, field: .Name, op: .IsNot, value: "temp" }
+        ]
+        subgroups: [
+            CriteriaGroup {
+                id: 3u64
+                bool_op: .Any
+                rules: [
+                    CriterionRule { id: 4u64, field: .Extension, op: .Is, value: "md" },
+                    CriterionRule { id: 5u64, field: .Extension, op: .Is, value: "pdf" }
+                ]
+                subgroups: []
+            },
+            CriteriaGroup {
+                id: 6u64
+                bool_op: .None
+                rules: [
+                    CriterionRule { id: 7u64, field: .Tag, op: .Is, value: "Archive" }
+                ]
+                subgroups: []
+            }
+        ]
+    }
+    let q = compile_group(root)
+    // Negated multi-attribute Name uses && (De Morgan)
+    assert(q.contains("(kMDItemFSName != \"temp\"cd && kMDItemDisplayName != \"temp\"cd)"))
+    // Nested Any uses ||
+    assert(q.contains("(kMDItemFSName == \"*.md\"c || kMDItemFSName == \"*.pdf\"c)"))
+    // Nested None uses !()
+    assert(q.contains("!(kMDItemUserTags == \"Archive\"cd)"))
+}
+
+test "path exclusion honors HoudahSpot inner-scope override rule" {
+    let scopes: Vec<str> = ["/Users/charlie", "/Users/charlie/Library/Application Support/Keep"]
+    let excludes: Vec<str> = ["/Users/charlie/Library"]
+
+    assert(!is_path_excluded("/Users/charlie/Documents/a.md", excludes, scopes))
+    assert(is_path_excluded("/Users/charlie/Library/Caches/b.dat", excludes, scopes))
+    // Explicit inner scope overrides outer exclusion
+    assert(!is_path_excluded("/Users/charlie/Library/Application Support/Keep/c.json", excludes, scopes))
+}
+
+test "post-query filter supports text and regex include/exclude" {
+    let items: Vec<SearchResult> = [
+        SearchResult { path: "/tmp/invoice-2026-01.pdf", name: "invoice-2026-01.pdf", parent_dir: "/tmp", ext: "pdf" },
+        SearchResult { path: "/tmp/draft-notes.md", name: "draft-notes.md", parent_dir: "/tmp", ext: "md" },
+        SearchResult { path: "/tmp/invoice-2026-02.pdf", name: "invoice-2026-02.pdf", parent_dir: "/tmp", ext: "pdf" }
+    ]
+
+    let rx_in = apply_post_filter(items, PostFilter { mode: .RegexInclude, pattern: "invoice-2026-[0-9]{2}\\.pdf" }) catch { _ => [] }
+    assert(rx_in.len() == 2u64)
+
+    let rx_ex = apply_post_filter(items, PostFilter { mode: .RegexExclude, pattern: "^draft-" }) catch { _ => [] }
+    assert(rx_ex.len() == 2u64)
+}
+
+test "store JSON round-trips templates and tag classes" {
+    let s = default_store()
+    let encoded = std.json.encode<SavedStore>(s)
+    let decoded = std.json.decode<SavedStore>(encoded) catch { _ => SavedStore {} }
+    assert(decoded.templates.len() == s.templates.len())
+    assert(decoded.tag_classes.len() == s.tag_classes.len())
+    assert(decoded.tag_classes[0].name == "Work")
+}
+
+test "preview snippet builder centers on matched lines" {
+    let text = "line one\nline two\nquarterly report summary\nline four\nline five"
+    let terms: Vec<str> = ["quarterly"]
+    let (snippets, hits) = build_preview_snippets(text, terms, 10u64)
+    assert(hits == 1u64)
+    assert(snippets.len() == 3u64)
+    assert(snippets[1].matched)
+    assert(snippets[1].line_no == 3u64)
+}
