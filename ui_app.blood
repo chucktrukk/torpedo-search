@@ -77,7 +77,8 @@ pub enum Msg {
     SortByColumn { kind: ColumnKind }
     MoveColumn { idx: u64, dir: i8 }
     DragColumn { idx: u64, dx: f32, ended: bool }
-    ResizeColumn { idx: u64, dx: f32 }
+    ResizeColumn { idx: u64, dx: f32, start: bool }
+    ResizePane { pane: u8, dx: f32, start: bool }
     SelectResult { idx: u64 }
     ClosePreview
     OpenSelectedFile
@@ -151,6 +152,10 @@ pub struct AppState {
     pub sort_asc: bool = true
     pub show_columns_menu: bool = false
     pub drag_col_origin: f32 = 0.0
+    pub drag_start_w: f32 = 0.0
+    pub sidebar_w: f32 = 228.0
+    pub left_filters_w: f32 = 340.0
+    pub preview_w: f32 = 380.0
     pub selected_idx: Option<u64> = .None
     pub preview: Option<FilePreview> = .None
 }
@@ -878,11 +883,40 @@ pub fn reduce_pure(mut s: AppState, move msg: Msg) -> u8 {
             }
             0u8
         }
-        .ResizeColumn { idx, dx } => {
+        .ResizeColumn { idx, dx, start } => {
             if idx < s.columns.len() {
-                let next_w = s.columns[idx].width + dx
-                let clamped = if next_w < 64.0 { 64.0 } else if next_w > 420.0 { 420.0 } else { next_w }
-                s.columns[idx].width = clamped
+                if start {
+                    s.drag_start_w = s.columns[idx].width
+                } else {
+                    let next_w = s.drag_start_w + dx
+                    let clamped = if next_w < 64.0 { 64.0 } else if next_w > 460.0 { 460.0 } else { next_w }
+                    s.columns[idx].width = clamped
+                }
+            }
+            0u8
+        }
+        .ResizePane { pane, dx, start } => {
+            if pane == 0u8 {
+                if start {
+                    s.drag_start_w = s.sidebar_w
+                } else {
+                    let nw = s.drag_start_w + dx
+                    s.sidebar_w = if nw < 170.0 { 170.0 } else if nw > 360.0 { 360.0 } else { nw }
+                }
+            } else if pane == 1u8 {
+                if start {
+                    s.drag_start_w = s.left_filters_w
+                } else {
+                    let nw = s.drag_start_w + dx
+                    s.left_filters_w = if nw < 240.0 { 240.0 } else if nw > 520.0 { 520.0 } else { nw }
+                }
+            } else if pane == 2u8 {
+                if start {
+                    s.drag_start_w = s.preview_w
+                } else {
+                    let nw = s.drag_start_w - dx
+                    s.preview_w = if nw < 260.0 { 260.0 } else if nw > 580.0 { 580.0 } else { nw }
+                }
             }
             0u8
         }
@@ -1130,12 +1164,32 @@ pub fn draw_app(s: AppState, mut v: ui.View<Msg>) {
 
     v.row("root", ui.Box { w: .Fill, h: .Fill, style: st_root }) { mut v =>
         draw_sidebar(s, p, mut v)
-        draw_vline(p, "div-left", mut v)
+        draw_vsplit(p, "div-left", 0u8, mut v)
         draw_main_workspace(s, p, mut v)
         if s.show_preview_pane {
-            draw_vline(p, "div-right", mut v)
+            draw_vsplit(p, "div-right", 2u8, mut v)
             draw_preview_pane(s, p, mut v)
         }
+    }
+}
+
+priv fn draw_vsplit(p: Palette, key: str, pane: u8, mut v: ui.View<Msg>) {
+    let st_hit = v.style(ui.Style {
+        bg: .Some(ui.Color.clear())
+        hover_bg: .Some(p.highlight_bg)
+        animate: true
+        transition: tr_micro()
+    })
+    let st_line = v.style(ui.Style { bg: .Some(p.border) })
+    v.col(key, ui.Box { w: .Fixed { pt: 5.0 }, h: .Fill, align: .Center, style: st_hit }) { mut v =>
+        v.on_drag { ev =>
+            match ev.kind {
+                .Start => .Some(Msg.ResizePane { pane: pane, dx: 0.0, start: true })
+                .Move => .Some(Msg.ResizePane { pane: pane, dx: ev.dx, start: false })
+                _ => .None
+            }
+        }
+        v.rect("$key-l", ui.Box { w: .Fixed { pt: 1.0 }, h: .Fill, style: st_line })
     }
 }
 
@@ -1225,9 +1279,9 @@ priv fn draw_icon_btn(
 
 priv fn draw_sidebar(s: AppState, p: Palette, mut v: ui.View<Msg>) {
     let st_side = v.style(ui.Style { bg: .Some(p.sidebar) })
-    let st_top = v.style(ui.Style { pad: ui.Insets { left: 14.0, top: 38.0, right: 12.0, bottom: 10.0, specified: true } })
+    let st_top = v.style(ui.Style { pad: ui.Insets { left: 14.0, top: 24.0, right: 12.0, bottom: 0.0, specified: true } })
     let st_scroll = v.style(ui.Style { pad: ui.Insets.xy(10.0, 6.0) })
-    let st_footer = v.style(ui.Style { pad: ui.Insets.xy(10.0, 10.0) })
+    let st_footer = v.style(ui.Style { pad: ui.Insets.xy(10.0, 0.0) })
     let st_brand = v.style(ui.Style { color: .Some(p.fg), font: font_title() })
     let st_sec = v.style(ui.Style { color: .Some(p.muted_fg), pad: ui.Insets.xy(6.0, 2.0), font: font_section() })
     let st_item_row = v.style(ui.Style {
@@ -1258,9 +1312,9 @@ priv fn draw_sidebar(s: AppState, p: Palette, mut v: ui.View<Msg>) {
     let st_pill_off = v.style(style_pill_neutral(p))
     let st_notice = v.style(ui.Style { color: .Some(p.link), pad: ui.Insets.xy(6.0, 2.0), font: font_section() })
 
-    v.col("sidebar", ui.Box { w: .Fixed { pt: 228.0 }, h: .Fill, style: st_side }) { mut v =>
-        // Top brand lockup (clears macOS traffic lights cleanly)
-        v.row("side-top", ui.Box { justify: .SpaceBetween, align: .Center, style: st_top }) { mut v =>
+    v.col("sidebar", ui.Box { w: .Fixed { pt: s.sidebar_w }, h: .Fill, style: st_side }) { mut v =>
+        // Top brand lockup (unified 68pt height aligns hairline across all 3 panes)
+        v.row("side-top", ui.Box { h: .Fixed { pt: 68.0 }, justify: .SpaceBetween, align: .Center, style: st_top }) { mut v =>
             v.row("brand-lockup", ui.Box { w: .Hug, gap: 7.0, align: .Center }) { mut v =>
                 v.system_symbol("brand-ic", "scope", 16.0, 14.5, 2u8, .Color { color: p.tint_blue })
                 v.text("brand", "Torpedo Search", st_brand)
@@ -1351,9 +1405,9 @@ priv fn draw_sidebar(s: AppState, p: Palette, mut v: ui.View<Msg>) {
             }
         }
 
-        // Utility footer (Attio workspace footer)
+        // Utility footer (unified 36pt height aligns hairline with bottom breadcrumb bar)
         draw_hline(p, "side-foot-sep", mut v)
-        v.row("side-footer", ui.Box { justify: .SpaceBetween, align: .Center, style: st_footer }) { mut v =>
+        v.row("side-footer", ui.Box { h: .Fixed { pt: 36.0 }, justify: .Start, align: .Center, style: st_footer }) { mut v =>
             draw_icon_btn(
                 "btn-theme",
                 if s.dark { "sun.max" } else { "moon" },
@@ -1362,16 +1416,6 @@ priv fn draw_sidebar(s: AppState, p: Palette, mut v: ui.View<Msg>) {
                 st_ghost,
                 st_ghost_txt,
                 Msg.ToggleTheme,
-                mut v,
-            )
-            draw_icon_btn(
-                "btn-raw",
-                "terminal",
-                if s.show_raw_query { p.tint_blue } else { p.muted_fg },
-                "Query",
-                st_ghost,
-                st_ghost_txt,
-                Msg.ToggleRawQuery,
                 mut v,
             )
         }
@@ -1470,7 +1514,7 @@ priv fn draw_path_breadcrumb_bar(s: AppState, p: Palette, mut v: ui.View<Msg>) {
 
         let max_segs: u64 = if s.filters_on_left { 2u64 } else { 5u64 }
         draw_hline(p, "crumb-sep", mut v)
-        v.row("crumb-bar", ui.Box { w: .Fill, h: .Fixed { pt: 28.0 }, gap: 5.0, align: .Center, style: st_bar }) { mut v =>
+        v.row("crumb-bar", ui.Box { w: .Fill, h: .Fixed { pt: 36.0 }, gap: 5.0, align: .Center, style: st_bar }) { mut v =>
             v.on_click(Msg.RevealSelectedFile)
             let start_ix = if parts.len() > max_segs { parts.len() - max_segs } else { 0u64 }
             if start_ix > 0u64 {
@@ -1517,7 +1561,7 @@ priv fn draw_main_workspace(s: AppState, p: Palette, mut v: ui.View<Msg>) {
             let tip_path = ""
             let tip_excl = false
             v.row("ws-split", ui.Box { w: .Fill, h: .Fill }) { mut v =>
-                v.scroll("left-filters", ui.Box { w: .Fixed { pt: 340.0 }, h: .Fill, style: st_left_pane }) { mut v =>
+                v.scroll("left-filters", ui.Box { w: .Fixed { pt: s.left_filters_w }, h: .Fill, style: st_left_pane }) { mut v =>
                     draw_criteria_builder(s, p, mut v)
                     draw_hline(p, "lf-sep-1", mut v)
                     let (tp, te) = draw_scopes_and_filter_bar(s, p, mut v)
@@ -1526,7 +1570,7 @@ priv fn draw_main_workspace(s: AppState, p: Palette, mut v: ui.View<Msg>) {
                     draw_hline(p, "lf-sep-2", mut v)
                     draw_finder_tag_dots(s, p, mut v)
                 }
-                draw_vline(p, "lf-vdiv", mut v)
+                draw_vsplit(p, "lf-vdiv", 1u8, mut v)
                 v.col("center-results", ui.Box { w: .Fill, h: .Fill }) { mut v =>
                     draw_quick_search_bar(s, p, mut v)
                     draw_hline(p, "cr-sep", mut v)
@@ -1609,7 +1653,7 @@ priv fn draw_folder_tooltip_overlay(full_path: str, is_excl: bool, p: Palette, m
 }
 
 priv fn draw_header(s: AppState, p: Palette, mut v: ui.View<Msg>) {
-    let st_hdr = v.style(ui.Style { pad: ui.Insets { left: 20.0, top: 34.0, right: 20.0, bottom: 10.0, specified: true } })
+    let st_hdr = v.style(ui.Style { pad: ui.Insets { left: 20.0, top: 24.0, right: 20.0, bottom: 0.0, specified: true } })
     let st_title = v.style(ui.Style { color: .Some(p.fg), font: font_title() })
     let st_count = v.style(ui.Style { bg: .Some(p.muted), color: .Some(p.muted_fg), radius: 999.0, pad: ui.Insets.xy(8.0, 2.5), font: font_section() })
     let st_primary = v.style(style_btn_primary(p))
@@ -1618,7 +1662,7 @@ priv fn draw_header(s: AppState, p: Palette, mut v: ui.View<Msg>) {
     let st_active = v.style(style_pill_active(p))
     let st_active_txt = v.style(ui.Style { color: .Some(p.highlight_fg), font: font_small_medium() })
 
-    v.row("header", ui.Box { justify: .SpaceBetween, align: .Center, style: st_hdr }) { mut v =>
+    v.row("header", ui.Box { h: .Fixed { pt: 68.0 }, justify: .SpaceBetween, align: .Center, style: st_hdr }) { mut v =>
         v.row("hdr-left", ui.Box { w: .Hug, gap: 10.0, align: .Center }) { mut v =>
             v.text("hdr-title", s.active_title, st_title)
             if s.searching {
@@ -2269,7 +2313,8 @@ priv fn draw_results_area(s: AppState, p: Palette, mut v: ui.View<Msg>) {
                     v.col("th-res-$ci", ui.Box { w: .Fixed { pt: 7.0 }, h: .Fixed { pt: 16.0 }, align: .Center, justify: .Center }) { mut v =>
                         v.on_drag { ev =>
                             match ev.kind {
-                                .Move => .Some(Msg.ResizeColumn { idx: target_i, dx: if col.kind is .Name { -ev.dx * 0.12 } else { ev.dx * 0.12 } })
+                                .Start => .Some(Msg.ResizeColumn { idx: target_i, dx: 0.0, start: true })
+                                .Move => .Some(Msg.ResizeColumn { idx: target_i, dx: if col.kind is .Name { -ev.dx } else { ev.dx }, start: false })
                                 _ => .None
                             }
                         }
@@ -2349,7 +2394,7 @@ priv fn draw_fact_row(key: str, label: str, val: str, p: Palette, mut v: ui.View
 
 priv fn draw_preview_pane(s: AppState, p: Palette, mut v: ui.View<Msg>) {
     let st_wrap = v.style(ui.Style { bg: .Some(p.sidebar), animate: true, fade_enter: true, fade_exit: true, transition: tr_layout() })
-    let st_pv_hdr = v.style(ui.Style { pad: ui.Insets { left: 16.0, top: 34.0, right: 14.0, bottom: 10.0, specified: true } })
+    let st_pv_hdr = v.style(ui.Style { pad: ui.Insets { left: 16.0, top: 24.0, right: 14.0, bottom: 0.0, specified: true } })
     let st_pv_body = v.style(ui.Style { pad: ui.Insets.xy(16.0, 12.0) })
     let st_title = v.style(ui.Style { color: .Some(p.fg), font: font_title() })
     let st_path = v.style(ui.Style { color: .Some(p.muted_fg), font: font_mono() })
@@ -2364,7 +2409,7 @@ priv fn draw_preview_pane(s: AppState, p: Palette, mut v: ui.View<Msg>) {
     let st_line = v.style(ui.Style { color: .Some(p.fg), pad: ui.Insets.xy(6.0, 2.5), font: font_mono() })
     let st_line_hit = v.style(ui.Style { bg: .Some(p.highlight_bg), color: .Some(p.highlight_fg), radius: 4.0, pad: ui.Insets.xy(6.0, 2.5), font: font_mono() })
 
-    v.col("preview-pane", ui.Box { w: .Fixed { pt: 380.0 }, h: .Fill, style: st_wrap }) { mut v =>
+    v.col("preview-pane", ui.Box { w: .Fixed { pt: s.preview_w }, h: .Fill, style: st_wrap }) { mut v =>
         if s.selected_idx is .Some(i) && i < s.results.len() {
             let item = s.results[i]
             let short_path = shorten_home(item.path, s.home_dir)
@@ -2388,7 +2433,7 @@ priv fn draw_preview_pane(s: AppState, p: Palette, mut v: ui.View<Msg>) {
             })
             let st_prim_txt = v.style(ui.Style { color: .Some(p.primary_fg), font: font_small_medium() })
             let st_btn_txt = v.style(ui.Style { color: .Some(p.fg), font: font_small_medium() })
-            v.row("pv-top", ui.Box { justify: .SpaceBetween, align: .Center, style: st_pv_hdr }) { mut v =>
+            v.row("pv-top", ui.Box { h: .Fixed { pt: 68.0 }, justify: .SpaceBetween, align: .Center, style: st_pv_hdr }) { mut v =>
                 v.row("pv-top-l", ui.Box { w: .Fill, gap: 8.0, align: .Center }) { mut v =>
                     draw_file_icon("pv-fic", item.path, 20.0, mut v)
                     v.text("pv-name", item.name, st_title)
@@ -2539,7 +2584,7 @@ priv fn draw_preview_pane(s: AppState, p: Palette, mut v: ui.View<Msg>) {
                 }
             }
         } else {
-            v.row("pv-top-empty", ui.Box { justify: .SpaceBetween, align: .Center, style: st_pv_hdr }) { mut v =>
+            v.row("pv-top-empty", ui.Box { h: .Fixed { pt: 68.0 }, justify: .SpaceBetween, align: .Center, style: st_pv_hdr }) { mut v =>
                 v.text("pv-empty-hdr", "Preview", st_title)
                 v.button_styled("pv-close-e", "×", st_ghost, Msg.ClosePreview)
             }
