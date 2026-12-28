@@ -70,6 +70,14 @@ pub enum Msg {
     TrashRowFile { idx: u64 }
     ToggleRowMenu { idx: u64 }
     CloseRowMenu
+    ToggleColumnsMenu
+    CloseColumnsMenu
+    ToggleColumn { kind: ColumnKind }
+    ResetColumns
+    SortByColumn { kind: ColumnKind }
+    MoveColumn { idx: u64, dir: i8 }
+    DragColumn { idx: u64, dx: f32, ended: bool }
+    ResizeColumn { idx: u64, dx: f32 }
     SelectResult { idx: u64 }
     ClosePreview
     OpenSelectedFile
@@ -138,6 +146,11 @@ pub struct AppState {
     pub parsed_tokens: Vec<ParsedToken> = []
     pub highlight_terms: Vec<str> = []
     pub results: Vec<SearchResult> = []
+    pub columns: Vec<TableColumn> = default_table_columns()
+    pub sort_col: ColumnKind = .Name
+    pub sort_asc: bool = true
+    pub show_columns_menu: bool = false
+    pub drag_col_origin: f32 = 0.0
     pub selected_idx: Option<u64> = .None
     pub preview: Option<FilePreview> = .None
 }
@@ -787,6 +800,92 @@ pub fn reduce_pure(mut s: AppState, move msg: Msg) -> u8 {
             s.row_menu_idx = .None
             0u8
         }
+        .ToggleColumnsMenu => {
+            s.show_columns_menu = !s.show_columns_menu
+            0u8
+        }
+        .CloseColumnsMenu => {
+            s.show_columns_menu = false
+            0u8
+        }
+        .ResetColumns => {
+            s.columns = default_table_columns()
+            s.show_columns_menu = false
+            0u8
+        }
+        .ToggleColumn { kind } => {
+            if kind is .Name { return 0u8 }
+            let found_idx: Option<u64> = .None
+            for i in 0..s.columns.len() {
+                if s.columns[i].kind == kind { found_idx = .Some(i) }
+            }
+            if found_idx is .Some(fi) {
+                let next: Vec<TableColumn> = []
+                for i in 0..s.columns.len() {
+                    if i != fi { next.push(s.columns[i]) }
+                }
+                s.columns = move next
+            } else {
+                s.columns.push(TableColumn { kind: kind, width: kind.default_width() })
+            }
+            0u8
+        }
+        .SortByColumn { kind } => {
+            if s.sort_col == kind {
+                s.sort_asc = !s.sort_asc
+            } else {
+                s.sort_col = kind
+                s.sort_asc = match kind {
+                    .DateModified => false
+                    .DateCreated => false
+                    .DateLastUsed => false
+                    .FileSize => false
+                    _ => true
+                }
+            }
+            sort_search_results(mut s.results, s.sort_col, s.sort_asc)
+            0u8
+        }
+        .MoveColumn { idx, dir } => {
+            if idx >= s.columns.len() { return 0u8 }
+            if dir < 0i8 && idx > 0u64 {
+                let tmp = s.columns[idx - 1u64]
+                s.columns[idx - 1u64] = s.columns[idx]
+                s.columns[idx] = tmp
+            } else if dir > 0i8 && idx + 1u64 < s.columns.len() {
+                let tmp = s.columns[idx + 1u64]
+                s.columns[idx + 1u64] = s.columns[idx]
+                s.columns[idx] = tmp
+            }
+            0u8
+        }
+        .DragColumn { idx, dx, ended } => {
+            if ended {
+                s.drag_col_origin = 0.0
+                return 0u8
+            }
+            let delta = dx - s.drag_col_origin
+            if delta > 52.0 && idx + 1u64 < s.columns.len() {
+                let tmp = s.columns[idx + 1u64]
+                s.columns[idx + 1u64] = s.columns[idx]
+                s.columns[idx] = tmp
+                s.drag_col_origin = dx
+            } else if delta < -52.0 && idx > 0u64 {
+                let tmp = s.columns[idx - 1u64]
+                s.columns[idx - 1u64] = s.columns[idx]
+                s.columns[idx] = tmp
+                s.drag_col_origin = dx
+            }
+            0u8
+        }
+        .ResizeColumn { idx, dx } => {
+            if idx < s.columns.len() {
+                let next_w = s.columns[idx].width + dx
+                let clamped = if next_w < 64.0 { 64.0 } else if next_w > 420.0 { 420.0 } else { next_w }
+                s.columns[idx].width = clamped
+            }
+            0u8
+        }
         .SelectResult { idx } => {
             s.row_menu_idx = .None
             if idx < s.results.len() {
@@ -853,6 +952,7 @@ pub fn handle_event(mut s: AppState, move msg: Msg, mut cmds: ui.Cmds<Msg>, mut 
         }
         if po.changed {
             s.results = move po.results
+            sort_search_results(mut s.results, s.sort_col, s.sort_asc)
             if s.selected_idx is .None && !s.results.is_empty() {
                 s.selected_idx = .Some(0u64)
                 s.preview_visual_tab = is_visual_preview_ext(s.results[0].ext)
@@ -1438,6 +1538,9 @@ priv fn draw_main_workspace(s: AppState, p: Palette, mut v: ui.View<Msg>) {
                         if !tip_path.is_empty() {
                             draw_folder_tooltip_overlay(tip_path, tip_excl, p, mut v)
                         }
+                        if s.show_columns_menu {
+                            draw_columns_menu_overlay(s, p, mut v)
+                        }
                     }
                 }
             }
@@ -1453,6 +1556,9 @@ priv fn draw_main_workspace(s: AppState, p: Palette, mut v: ui.View<Msg>) {
                 }
                 if !tip_path.is_empty() {
                     draw_folder_tooltip_overlay(tip_path, tip_excl, p, mut v)
+                }
+                if s.show_columns_menu {
+                    draw_columns_menu_overlay(s, p, mut v)
                 }
             }
         }
@@ -1893,6 +1999,155 @@ priv fn draw_scopes_and_filter_bar(s: AppState, p: Palette, mut v: ui.View<Msg>)
     (tip_path, tip_excl)
 }
 
+priv fn find_column_index(cols: Vec<TableColumn>, k: ColumnKind) -> Option<u64> {
+    for i in 0..cols.len() {
+        if cols[i].kind == k { return .Some(i) }
+    }
+    .None
+}
+
+priv fn draw_columns_menu_overlay(s: AppState, p: Palette, mut v: ui.View<Msg>) {
+    let st_wrap = v.style(ui.Style {
+        pad: ui.Insets { left: 0.0, top: 34.0, right: 14.0, bottom: 0.0, specified: true }
+        overlay: true
+    })
+    let st_card = v.style(ui.Style {
+        bg: .Some(ui.Color.with_alpha(p.bg, 0.96))
+        border: .Some(p.border)
+        border_w: 1.0
+        radius: 10.0
+        pad: ui.Insets.all(6.0)
+        shadow_blur: 16.0
+        shadow_dy: 6.0
+        shadow_alpha: 0.16
+        overlay: true
+        frost: 0.78
+        animate: true
+        fade_enter: true
+        fade_exit: true
+        group_opacity: true
+        transition: tr_overlay()
+    })
+    let st_row = v.style(ui.Style {
+        bg: .Some(ui.Color.clear())
+        hover_bg: .Some(p.accent_hover)
+        radius: 6.0
+        pad: ui.Insets.xy(8.0, 5.0)
+        overlay: true
+        animate: true
+        transition: tr_micro()
+    })
+    let st_reset = v.style(ui.Style {
+        bg: .Some(p.highlight_bg)
+        hover_bg: .Some(p.highlight_bg)
+        radius: 6.0
+        pad: ui.Insets.xy(8.0, 6.0)
+        overlay: true
+    })
+    let st_reset_txt = v.style(ui.Style { color: .Some(p.highlight_fg), font: font_small_medium(), overlay: true })
+    let st_txt = v.style(ui.Style { color: .Some(p.fg), font: font_small(), overlay: true })
+    let st_txt_dim = v.style(ui.Style { color: .Some(p.muted_fg), font: font_small(), overlay: true })
+    let st_arr = v.style(ui.Style {
+        bg: .Some(ui.Color.clear())
+        hover_bg: .Some(p.sidebar_active)
+        color: .Some(p.muted_fg)
+        radius: 4.0
+        pad: ui.Insets.xy(4.0, 2.0)
+        font: font_section()
+        overlay: true
+    })
+    let st_sep = v.style(ui.Style { bg: .Some(p.border), overlay: true })
+
+    let all_kinds = all_column_kinds()
+    v.col("cols-menu-layer", ui.Box { w: .Fill, h: .Hug, align: .End, style: st_wrap }) { mut v =>
+        v.col("cols-menu-card", ui.Box { w: .Fixed { pt: 224.0 }, gap: 2.0, style: st_card }) { mut v =>
+            v.row("cm-reset", ui.Box { w: .Fill, justify: .SpaceBetween, align: .Center, style: st_reset }) { mut v =>
+                v.on_click(Msg.ResetColumns)
+                v.text("cm-reset-t", "Auto-Size Columns", st_reset_txt)
+                v.button_styled("cm-close", "×", st_arr, Msg.CloseColumnsMenu)
+            }
+            v.rect("cm-sep", ui.Box { w: .Fill, h: .Fixed { pt: 1.0 }, style: st_sep })
+            for ki in 0..all_kinds.len() {
+                let k = all_kinds[ki]
+                let active_ix = find_column_index(s.columns, k)
+                let is_on = active_ix.is_some()
+                let is_name = k is .Name
+                v.row("cm-row-$ki", ui.Box { w: .Fill, justify: .SpaceBetween, align: .Center, style: st_row }) { mut v =>
+                    v.on_click(Msg.ToggleColumn { kind: k })
+                    v.row("cm-l-$ki", ui.Box { w: .Hug, gap: 8.0, align: .Center }) { mut v =>
+                        if is_on {
+                            v.icon(
+                                "cm-ck-$ki",
+                                "checkmark",
+                                ui.Size { w: 12.0, h: 12.0 },
+                                ui.IconSpec { kind: .Symbol, weight: 2u8, pt_size: 11.0, tint: .Color { color: if is_name { p.muted_fg } else { p.tint_blue } }, overlay: true },
+                            )
+                        } else {
+                            v.spacer("cm-sp-$ki", .Fixed { pt: 12.0 }, .Fixed { pt: 12.0 })
+                        }
+                        v.text("cm-tx-$ki", k.label(), if is_name { st_txt_dim } else { st_txt })
+                    }
+                    if active_ix is .Some(ci) {
+                        v.row("cm-mv-$ki", ui.Box { w: .Hug, gap: 2.0, align: .Center }) { mut v =>
+                            if ci > 0u64 {
+                                v.button_styled("cm-lbtn-$ki", "←", st_arr, Msg.MoveColumn { idx: ci, dir: -1i8 })
+                            }
+                            if ci + 1u64 < s.columns.len() {
+                                v.button_styled("cm-rbtn-$ki", "→", st_arr, Msg.MoveColumn { idx: ci, dir: 1i8 })
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+priv fn draw_result_cell(item: SearchResult, col: TableColumn, home: str, p: Palette, key: str, mut v: ui.View<Msg>) {
+    let st_name = v.style(ui.Style { color: .Some(p.fg), font: font_medium() })
+    let st_val = v.style(ui.Style { color: .Some(p.muted_fg), font: font_small() })
+    let st_mono = v.style(ui.Style { color: .Some(p.muted_fg), font: font_mono() })
+    match col.kind {
+        .Name => {
+            v.row(key, ui.Box { w: .Fill, gap: 9.0, align: .Center }) { mut v =>
+                draw_file_icon("$key-ic", item.path, 18.0, mut v)
+                v.text("$key-t", item.name, st_name)
+            }
+        }
+        .Kind => {
+            let k = if !item.kind.is_empty() { item.kind.clone() } else if !item.ext.is_empty() { item.ext.clone() } else { "File" }
+            v.col(key, ui.Box { w: .Fixed { pt: col.width } }) { mut v => v.text("$key-t", k, st_val) }
+        }
+        .DateModified => {
+            v.col(key, ui.Box { w: .Fixed { pt: col.width } }) { mut v => v.text("$key-t", item.modified, st_val) }
+        }
+        .DateCreated => {
+            v.col(key, ui.Box { w: .Fixed { pt: col.width } }) { mut v => v.text("$key-t", item.created, st_val) }
+        }
+        .DateLastUsed => {
+            v.col(key, ui.Box { w: .Fixed { pt: col.width } }) { mut v => v.text("$key-t", item.last_used, st_val) }
+        }
+        .FileSize => {
+            v.col(key, ui.Box { w: .Fixed { pt: col.width } }) { mut v => v.text("$key-t", format_size(item.size_bytes), st_val) }
+        }
+        .ParentFolder => {
+            v.col(key, ui.Box { w: .Fixed { pt: col.width } }) { mut v => v.text("$key-t", human_folder_label(item.parent_dir), st_val) }
+        }
+        .FilePath => {
+            v.col(key, ui.Box { w: .Fixed { pt: col.width } }) { mut v => v.text("$key-t", shorten_home(item.parent_dir, home), st_mono) }
+        }
+        .FileExtension => {
+            let ext_lbl = if item.ext.is_empty() { "—" } else { item.ext.clone() }
+            let st_ec = v.style(ui.Style { color: .Some(ext_tint_color(item.ext, p)), font: font_section() })
+            v.col(key, ui.Box { w: .Fixed { pt: col.width } }) { mut v => v.text("$key-t", ext_lbl, st_ec) }
+        }
+        .Tags => {
+            let tstr = std.text.join(item.tags, ", ")
+            v.col(key, ui.Box { w: .Fixed { pt: col.width } }) { mut v => v.text("$key-t", tstr, st_val) }
+        }
+    }
+}
+
 priv fn draw_results_area(s: AppState, p: Palette, mut v: ui.View<Msg>) {
     let st_err = v.style(ui.Style { bg: .Some(p.badge_excl_bg), color: .Some(p.badge_excl_fg), pad: ui.Insets.xy(20.0, 10.0), font: font_small_medium() })
     let st_empty_wrap = v.style(ui.Style { pad: ui.Insets.all(40.0) })
@@ -1961,19 +2216,68 @@ priv fn draw_results_area(s: AppState, p: Palette, mut v: ui.View<Msg>) {
     let st_row_dots = v.style(style_btn_ghost(p, p.bg))
     let st_row_dots_sel = v.style(style_btn_ghost(p, p.highlight_bg))
 
-    // Dense Attio table header (switches to compact 2-line list when left filter pane is open)
+    let st_th_cell = v.style(ui.Style {
+        bg: .Some(p.sidebar)
+        hover_bg: .Some(p.sidebar_hover)
+        radius: 5.0
+        pad: ui.Insets.xy(6.0, 3.0)
+        animate: true
+        transition: tr_micro()
+    })
+    let st_th_active = v.style(ui.Style { color: .Some(p.fg), font: font_small_medium() })
+    let st_th_div = v.style(ui.Style { bg: .Some(p.border) })
+    let st_th_btn = v.style(style_btn_ghost(p, p.sidebar))
+    let st_th_btn_on = v.style(style_pill_active(p))
+
+    // Dynamic sortable + drag-to-reorder + drag-to-resize column headers (switches to 2-line list when left pane is open)
     if s.filters_on_left {
         v.row("res-th", ui.Box { gap: 10.0, align: .Center, style: st_th_row }) { mut v =>
-            v.col("th-c1", ui.Box { w: .Fill }) { mut v => v.text("th-name", "Name", st_th) }
+            v.row("th-c1", ui.Box { w: .Fill, justify: .SpaceBetween, align: .Center, style: st_th_cell }) { mut v =>
+                v.on_click(Msg.SortByColumn { kind: .Name })
+                v.text("th-name", "Name", if s.sort_col is .Name { st_th_active } else { st_th })
+                if s.sort_col is .Name {
+                    v.system_symbol("th-sort-n", if s.sort_asc { "chevron.up" } else { "chevron.down" }, 11.0, 10.0, 2u8, .Color { color: p.muted_fg })
+                }
+            }
             v.col("th-c3", ui.Box { w: .Fixed { pt: 40.0 } }) { mut v => v.text("th-ext", "Type", st_th) }
-            v.col("th-c4", ui.Box { w: .Fixed { pt: 28.0 } }) { mut v => v.text("th-act", "", st_th) }
+            draw_icon_btn("th-cols", "slider.horizontal.3", if s.show_columns_menu { p.highlight_fg } else { p.muted_fg }, "", if s.show_columns_menu { st_th_btn_on } else { st_th_btn }, st_th, Msg.ToggleColumnsMenu, mut v)
         }
     } else {
-        v.row("res-th", ui.Box { gap: 12.0, align: .Center, style: st_th_row }) { mut v =>
-            v.col("th-c1", ui.Box { w: .Fill }) { mut v => v.text("th-name", "Name", st_th) }
-            v.col("th-c2", ui.Box { w: .Fixed { pt: 220.0 } }) { mut v => v.text("th-path", "Folder", st_th) }
-            v.col("th-c3", ui.Box { w: .Fixed { pt: 48.0 } }) { mut v => v.text("th-ext", "Type", st_th) }
-            v.col("th-c4", ui.Box { w: .Fixed { pt: 30.0 } }) { mut v => v.text("th-act", "", st_th) }
+        v.row("res-th", ui.Box { gap: 4.0, align: .Center, style: st_th_row }) { mut v =>
+            for ci in 0..s.columns.len() {
+                let col = s.columns[ci]
+                let is_sort = s.sort_col == col.kind
+                let cw = if col.kind is .Name { ui.Sizing.Fill } else { ui.Sizing.Fixed { pt: col.width } }
+                v.row("th-col-$ci", ui.Box { w: cw, justify: .SpaceBetween, align: .Center, style: st_th_cell }) { mut v =>
+                    v.on_click(Msg.SortByColumn { kind: col.kind })
+                    v.on_drag { ev =>
+                        match ev.kind {
+                            .Move => .Some(Msg.DragColumn { idx: ci, dx: ev.dx, ended: false })
+                            .End => .Some(Msg.DragColumn { idx: ci, dx: ev.dx, ended: true })
+                            .Cancel => .Some(Msg.DragColumn { idx: ci, dx: ev.dx, ended: true })
+                            .Start => .None
+                        }
+                    }
+                    v.text("th-lbl-$ci", col.kind.label(), if is_sort { st_th_active } else { st_th })
+                    if is_sort {
+                        v.system_symbol("th-chev-$ci", if s.sort_asc { "chevron.up" } else { "chevron.down" }, 11.0, 10.0, 2u8, .Color { color: p.muted_fg })
+                    }
+                }
+                if ci + 1u64 < s.columns.len() {
+                    let next_i = ci + 1u64
+                    let target_i = if col.kind is .Name { next_i } else { ci }
+                    v.col("th-res-$ci", ui.Box { w: .Fixed { pt: 7.0 }, h: .Fixed { pt: 16.0 }, align: .Center, justify: .Center }) { mut v =>
+                        v.on_drag { ev =>
+                            match ev.kind {
+                                .Move => .Some(Msg.ResizeColumn { idx: target_i, dx: if col.kind is .Name { -ev.dx * 0.12 } else { ev.dx * 0.12 } })
+                                _ => .None
+                            }
+                        }
+                        v.rect("th-div-$ci", ui.Box { w: .Fixed { pt: 1.0 }, h: .Fixed { pt: 14.0 }, style: st_th_div })
+                    }
+                }
+            }
+            draw_icon_btn("th-cols", "slider.horizontal.3", if s.show_columns_menu { p.highlight_fg } else { p.muted_fg }, "", if s.show_columns_menu { st_th_btn_on } else { st_th_btn }, st_th, Msg.ToggleColumnsMenu, mut v)
         }
     }
     draw_hline(p, "res-th-sep", mut v)
@@ -1985,7 +2289,6 @@ priv fn draw_results_area(s: AppState, p: Palette, mut v: ui.View<Msg>) {
             let is_sel = if s.selected_idx is .Some(si) { si == i } else { false }
             let is_menu = if s.row_menu_idx is .Some(mi) { mi == i } else { false }
             let row_st = if is_sel { st_row_sel } else { st_row }
-            let short_dir = shorten_home(item.parent_dir, s.home_dir)
             let kind_lbl = if item.ext.is_empty() { "file" } else { item.ext.clone() }
             let ext_col = ext_tint_color(item.ext, p)
             let st_ext_col = v.style(ui.Style { color: .Some(ext_col), font: font_section() })
@@ -1995,20 +2298,17 @@ priv fn draw_results_area(s: AppState, p: Palette, mut v: ui.View<Msg>) {
                     draw_file_icon("ric-$i", item.path, 18.0, mut v)
                     v.col("rc1-$i", ui.Box { w: .Fill, gap: 2.0 }) { mut v =>
                         v.text("rn-$i", item.name, st_name)
-                        v.text("rp-$i", human_folder_label(item.parent_dir), st_path)
+                        v.text("rp-$i", if !item.modified.is_empty() { item.modified.clone() } else { human_folder_label(item.parent_dir) }, st_path)
                     }
                     v.col("rc3-$i", ui.Box { w: .Fixed { pt: 40.0 } }) { mut v => v.text("re-$i", kind_lbl, st_ext_col) }
                     draw_icon_btn("rmenu-$i", "ellipsis", p.muted_fg, "", if is_sel { st_row_dots_sel } else { st_row_dots }, st_th, Msg.ToggleRowMenu { idx: i }, mut v)
                 }
             } else {
-                v.row("res-$i", ui.Box { gap: 12.0, align: .Center, style: row_st }) { mut v =>
+                v.row("res-$i", ui.Box { gap: 11.0, align: .Center, style: row_st }) { mut v =>
                     v.on_click(Msg.SelectResult { idx: i })
-                    v.row("rc1-$i", ui.Box { w: .Fill, gap: 9.0, align: .Center }) { mut v =>
-                        draw_file_icon("ric-$i", item.path, 18.0, mut v)
-                        v.text("rn-$i", item.name, st_name)
+                    for ci in 0..s.columns.len() {
+                        draw_result_cell(item, s.columns[ci], s.home_dir, p, "rc-$i-$ci", mut v)
                     }
-                    v.col("rc2-$i", ui.Box { w: .Fixed { pt: 220.0 } }) { mut v => v.text("rp-$i", short_dir, st_path) }
-                    v.col("rc3-$i", ui.Box { w: .Fixed { pt: 48.0 } }) { mut v => v.text("re-$i", kind_lbl, st_ext_col) }
                     draw_icon_btn("rmenu-$i", "ellipsis", p.muted_fg, "", if is_sel { st_row_dots_sel } else { st_row_dots }, st_th, Msg.ToggleRowMenu { idx: i }, mut v)
                 }
             }

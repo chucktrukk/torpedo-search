@@ -45,13 +45,42 @@ static void ensure_queue(void) {
     }
 }
 
+static void format_epoch(time_t t, char *out, size_t cap);
+
+static void append_str_sanitized(char **out, size_t *len, size_t *cap, const char *s) {
+    if (!s) return;
+    size_t slen = strlen(s);
+    if (*len + slen + 8 >= *cap) {
+        *cap = (*cap + slen + 1024) * 2;
+        char *next = (char *)realloc(*out, *cap);
+        if (!next) return;
+        *out = next;
+    }
+    for (size_t i = 0; i < slen; i++) {
+        char c = s[i];
+        if (c == '\t' || c == '\n' || c == '\r') c = ' ';
+        (*out)[(*len)++] = c;
+    }
+}
+
+static long long mditem_date_epoch(MDItemRef item, CFStringRef attr) {
+    CFDateRef d = (CFDateRef)MDItemCopyAttribute(item, attr);
+    long long ep = 0;
+    if (d && CFGetTypeID(d) == CFDateGetTypeID()) {
+        CFAbsoluteTime at = CFDateGetAbsoluteTime(d);
+        ep = (long long)(at + kCFAbsoluteTimeIntervalSince1970);
+    }
+    if (d) CFRelease(d);
+    return ep;
+}
+
 static void snapshot_query_results(MDQueryRef q, uint64_t gen, int is_done) {
     if (!q) return;
     MDQueryDisableUpdates(q);
     CFIndex count = MDQueryGetResultCount(q);
     if (count > 500) count = 500;
 
-    size_t cap = (size_t)(count * 128 + 256);
+    size_t cap = (size_t)(count * 220 + 512);
     char *out = (char *)malloc(cap);
     size_t len = 0;
 
@@ -66,16 +95,63 @@ static void snapshot_query_results(MDQueryRef q, uint64_t gen, int is_done) {
             CFRelease(path_cf);
             if (!ok || path_buf[0] == '\0') continue;
 
-            size_t plen = strlen(path_buf);
-            if (len + plen + 2 >= cap) {
-                cap = (cap + plen + 1024) * 2;
+            char kind_buf[128];
+            kind_buf[0] = '\0';
+            CFStringRef kind_cf = (CFStringRef)MDItemCopyAttribute(item, kMDItemKind);
+            if (kind_cf && CFGetTypeID(kind_cf) == CFStringGetTypeID()) {
+                CFStringGetCString(kind_cf, kind_buf, sizeof(kind_buf), kCFStringEncodingUTF8);
+            }
+            if (kind_cf) CFRelease(kind_cf);
+
+            long long sz = 0;
+            CFNumberRef sz_cf = (CFNumberRef)MDItemCopyAttribute(item, kMDItemFSSize);
+            if (sz_cf && CFGetTypeID(sz_cf) == CFNumberGetTypeID()) {
+                CFNumberGetValue(sz_cf, kCFNumberLongLongType, &sz);
+            }
+            if (sz_cf) CFRelease(sz_cf);
+
+            long long mod_ep = mditem_date_epoch(item, kMDItemFSContentChangeDate);
+            long long cre_ep = mditem_date_epoch(item, kMDItemFSCreationDate);
+            long long used_ep = mditem_date_epoch(item, kMDItemLastUsedDate);
+
+            char tags_buf[256];
+            tags_buf[0] = '\0';
+            CFArrayRef tags_cf = (CFArrayRef)MDItemCopyAttribute(item, CFSTR("kMDItemUserTags"));
+            if (tags_cf && CFGetTypeID(tags_cf) == CFArrayGetTypeID()) {
+                CFIndex tc = CFArrayGetCount(tags_cf);
+                size_t tlen = 0;
+                for (CFIndex ti = 0; ti < tc && ti < 6; ti++) {
+                    CFStringRef ts = (CFStringRef)CFArrayGetValueAtIndex(tags_cf, ti);
+                    if (ts && CFGetTypeID(ts) == CFStringGetTypeID()) {
+                        char one[64];
+                        if (CFStringGetCString(ts, one, sizeof(one), kCFStringEncodingUTF8)) {
+                            int w = snprintf(tags_buf + tlen, sizeof(tags_buf) - tlen, "%s%s", tlen > 0 ? "," : "", one);
+                            if (w > 0 && tlen + (size_t)w < sizeof(tags_buf)) tlen += (size_t)w;
+                        }
+                    }
+                }
+            }
+            if (tags_cf) CFRelease(tags_cf);
+
+            char mod_s[48], cre_s[48], used_s[48];
+            format_epoch((time_t)mod_ep, mod_s, sizeof(mod_s));
+            format_epoch((time_t)cre_ep, cre_s, sizeof(cre_s));
+            format_epoch((time_t)used_ep, used_s, sizeof(used_s));
+
+            char meta_line[512];
+            snprintf(meta_line, sizeof(meta_line), "\t%s\t%lld\t%lld\t%s\t%lld\t%s\t%lld\t%s\t%s\n",
+                kind_buf, sz, mod_ep, mod_s, cre_ep, cre_s, used_ep, used_s, tags_buf);
+
+            append_str_sanitized(&out, &len, &cap, path_buf);
+            size_t mlen = strlen(meta_line);
+            if (len + mlen + 2 >= cap) {
+                cap = (cap + mlen + 1024) * 2;
                 char *next = (char *)realloc(out, cap);
                 if (!next) break;
                 out = next;
             }
-            memcpy(out + len, path_buf, plen);
-            len += plen;
-            out[len++] = '\n';
+            memcpy(out + len, meta_line, mlen);
+            len += mlen;
         }
         out[len] = '\0';
     }
@@ -944,11 +1020,11 @@ uint64_t ts_ai_start(const uint8_t *prompt_ptr, size_t prompt_len) {
         }
         pthread_mutex_unlock(&g_ai.mu);
 
-        size_t esc_cap = strlen(pcopy) * 4 + 256;
+        size_t esc_cap = strlen(pcopy) * 4 + 512;
         char *cmd = (char *)malloc(esc_cap);
         size_t pos = 0;
         pos += (size_t)snprintf(cmd + pos, esc_cap - pos,
-            "PATH=\"/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin\" /opt/homebrew/bin/opencode run --archived --title 'Torpedo Search AI' '");
+            "cd \"$HOME\" && NO_COLOR=1 USER=\"${USER:-$(id -un)}\" LOGNAME=\"${LOGNAME:-$(id -un)}\" PATH=\"$HOME/.local/bin:$HOME/.bun/bin:/opt/homebrew/bin:/usr/local/bin:$PATH\" /opt/homebrew/bin/opencode run --archived --title 'Torpedo Search AI' '");
         for (const char *c = pcopy; *c; c++) {
             if (*c == '\'') {
                 pos += (size_t)snprintf(cmd + pos, esc_cap - pos, "'\\''");

@@ -90,3 +90,18 @@ test "preview snippet builder centers on matched lines" {
     assert(snippets[1].matched)
     assert(snippets[1].line_no == 3u64)
 }
+
+
+test "parse_ai_search_spec_opencode_output" {
+    let raw = "\n> build · sonnet\n{\"title\":\"Videos from last 24 hours\",\"quick_query\":\"\",\"bool_op\":\"all\",\"rules\":[{\"field\":\"kind\",\"op\":\"is\",\"value\":\"video\"},{\"field\":\"modified\",\"op\":\"within_days\",\"value\":\"1\"}],\"subgroups\":[],\"search_scopes\":[\"~\"],\"exclude_paths\":[\"~/Library\"],\"tags\":[]}\n"
+    let parsed = parse_ai_search_spec(raw)
+    assert(parsed.is_some())
+    if parsed is .Some(spec) {
+        assert(spec.title == "Videos from last 24 hours")
+        assert(spec.rules.len() == 2u64)
+        assert(spec.rules[0].field == "kind")
+        assert(spec.rules[0].value == "video")
+        assert(spec.rules[1].field == "modified")
+        assert(spec.rules[1].value == "1")
+    }
+}

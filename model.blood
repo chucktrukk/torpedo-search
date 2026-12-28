@@ -218,14 +218,93 @@ pub struct ParsedQuickQuery {
     pub tokens: Vec<ParsedToken>
 }
 
+@derive(Copy, Eq, Show, Hash)
+pub enum ColumnKind {
+    Name
+    Kind
+    DateModified
+    DateCreated
+    DateLastUsed
+    FileSize
+    ParentFolder
+    FilePath
+    FileExtension
+    Tags
+}
+
+pub fn ColumnKind.label(c: ColumnKind) -> str {
+    match c {
+        .Name => "Name"
+        .Kind => "Kind"
+        .DateModified => "Date Modified"
+        .DateCreated => "Date Created"
+        .DateLastUsed => "Date Last Used"
+        .FileSize => "File Size"
+        .ParentFolder => "Parent Folder"
+        .FilePath => "File Path"
+        .FileExtension => "File Extension"
+        .Tags => "Tags"
+    }
+}
+
+pub fn ColumnKind.default_width(c: ColumnKind) -> f32 {
+    match c {
+        .Name => 260.0
+        .Kind => 140.0
+        .DateModified => 136.0
+        .DateCreated => 136.0
+        .DateLastUsed => 136.0
+        .FileSize => 84.0
+        .ParentFolder => 140.0
+        .FilePath => 220.0
+        .FileExtension => 64.0
+        .Tags => 120.0
+    }
+}
+
+@derive(Copy, Eq, Show)
+pub struct TableColumn {
+    pub kind: ColumnKind
+    pub width: f32
+}
+
+pub fn default_table_columns() -> Vec<TableColumn> {
+    [
+        TableColumn { kind: .Name, width: 260.0 },
+        TableColumn { kind: .Kind, width: 140.0 },
+        TableColumn { kind: .DateModified, width: 136.0 },
+    ]
+}
+
+pub fn all_column_kinds() -> Vec<ColumnKind> {
+    [
+        .Name,
+        .Kind,
+        .DateModified,
+        .DateCreated,
+        .DateLastUsed,
+        .FileSize,
+        .ParentFolder,
+        .FilePath,
+        .FileExtension,
+        .Tags,
+    ]
+}
+
 @derive(Eq, Show)
 pub struct SearchResult {
     pub path: str
     pub name: str
     pub parent_dir: str
     pub ext: str
+    pub kind: str = ""
     pub size_bytes: u64 = 0u64
     pub modified: str = ""
+    pub modified_epoch: i64 = 0i64
+    pub created: str = ""
+    pub created_epoch: i64 = 0i64
+    pub last_used: str = ""
+    pub last_used_epoch: i64 = 0i64
     pub tags: Vec<str> = []
 }
 

@@ -82,6 +82,9 @@ priv fn render_screenshot(mode: str, out_path: str) -> u8 needs { MdBridge, std.
         st.root_group.subgroups[0].rules[1] = CriterionRule { id: sub_r2, field: .Extension, op: .Is, value: "md" }
         st.search_scopes = ["~/Sites/torpedo-search", "~/Sites/houdahspot-re"]
         recompute_query_preview(mut st)
+    } else if mode == "cols" {
+        let _ = reduce_pure(mut st, move Msg.ApplyTemplate { idx: 1u64 })
+        st.show_columns_menu = true
     } else if mode == "left" {
         let _ = reduce_pure(mut st, move Msg.ApplyTemplate { idx: 1u64 })
         st.filters_on_left = true
@@ -101,6 +104,7 @@ priv fn render_screenshot(mode: str, out_path: str) -> u8 needs { MdBridge, std.
         3000u64,
     ) catch { _ => (Vec.new<SearchResult>(), 0u64, true) }
     st.has_searched = true
+    sort_search_results(mut items, st.sort_col, st.sort_asc)
     st.results = move items
 
     let theme = if st.dark { ui.tokens.Theme.Dark } else { ui.tokens.Theme.Light }
@@ -163,6 +167,7 @@ pub fn main() -> u8 {
                 400u64,
             ) catch { _ => (Vec.new<SearchResult>(), 0u64, false) }
             state.has_searched = true
+            sort_search_results(mut init_items, state.sort_col, state.sort_asc)
             state.results = move init_items
 
             provide { ui.WindowHost } {

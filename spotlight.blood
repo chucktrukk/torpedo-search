@@ -333,11 +333,11 @@ pub fn poll_spotlight_async(
     }
 
     let rev_arr = Vec.filled<u64>(1u64, last_rev)
-    let out_buf = Vec.filled<u8>(131072u64, 0u8)
+    let out_buf = Vec.filled<u8>(262144u64, 0u8)
     let status = Vec.filled<u8>(4u64, 0u8)
 
     let rev_sl = rev_arr.items.slice_mut(0u64, 1u64)
-    let out_sl = out_buf.items.slice_mut(0u64, 131072u64)
+    let out_sl = out_buf.items.slice_mut(0u64, 262144u64)
     let st_sl = status.items.slice_mut(0u64, 4u64)
     let n = MdBridge.poll(gen, mut rev_sl, mut out_sl, mut st_sl)
     last_rev = rev_arr[0]
@@ -362,16 +362,55 @@ pub fn poll_spotlight_async(
 
     let items: Vec<SearchResult> = []
     for line in raw_text.lines() {
-        let p = line.trim()
+        if line.is_empty() { continue }
+        let cols = line.split("\t")
+        if cols.is_empty() { continue }
+        let p = cols[0].trim()
         if p.is_empty() { continue }
         if !path_matches_any_scope(p, expanded_scopes) { continue }
         if is_path_excluded(p, expanded_excludes, expanded_scopes) { continue }
         let (name, parent, ext) = split_basename_and_dir(p)
+        let kind_s = if cols.len() > 1u64 { cols[1].clone() } else { "" }
+        let sz_u: u64 = if cols.len() > 2u64 {
+            let parsed_sz: Option<u64> = try std.num.parse_u64(cols[2])
+            parsed_sz ?? 0u64
+        } else { 0u64 }
+        let mod_ep: i64 = if cols.len() > 3u64 {
+            let parsed_m: Option<i64> = try std.num.parse_i64(cols[3])
+            parsed_m ?? 0i64
+        } else { 0i64 }
+        let mod_s = if cols.len() > 4u64 { cols[4].clone() } else { "" }
+        let cre_ep: i64 = if cols.len() > 5u64 {
+            let parsed_c: Option<i64> = try std.num.parse_i64(cols[5])
+            parsed_c ?? 0i64
+        } else { 0i64 }
+        let cre_s = if cols.len() > 6u64 { cols[6].clone() } else { "" }
+        let used_ep: i64 = if cols.len() > 7u64 {
+            let parsed_u: Option<i64> = try std.num.parse_i64(cols[7])
+            parsed_u ?? 0i64
+        } else { 0i64 }
+        let used_s = if cols.len() > 8u64 { cols[8].clone() } else { "" }
+        let tags: Vec<str> = []
+        if cols.len() > 9u64 && !cols[9].is_empty() {
+            for tg in cols[9].split(",") {
+                let ct = tg.trim()
+                if !ct.is_empty() { tags.push(move ct) }
+            }
+        }
         items.push(SearchResult {
             path: move p
             name: move name
             parent_dir: move parent
             ext: move ext
+            kind: move kind_s
+            size_bytes: sz_u
+            modified: move mod_s
+            modified_epoch: mod_ep
+            created: move cre_s
+            created_epoch: cre_ep
+            last_used: move used_s
+            last_used_epoch: used_ep
+            tags: move tags
         })
         if items.len() >= cap * 2u64 { break }
     }
@@ -773,4 +812,52 @@ pub fn reveal_in_finder(path: str) needs { std.sys.Process } {
     cmd.args.push("-R")
     cmd.args.push(path.clone())
     let _: Option<std.sys.Output> = try std.sys.Process.run(cmd)
+}
+
+
+priv fn cmp_str_ci(a: str, b: str) -> Ordering {
+    let la = ascii_lower(a)
+    let lb = ascii_lower(b)
+    if la < lb { Ordering.Less }
+    else if la > lb { Ordering.Greater }
+    else { Ordering.Equal }
+}
+
+priv fn cmp_i64(a: i64, b: i64) -> Ordering {
+    if a < b { Ordering.Less }
+    else if a > b { Ordering.Greater }
+    else { Ordering.Equal }
+}
+
+priv fn cmp_u64(a: u64, b: u64) -> Ordering {
+    if a < b { Ordering.Less }
+    else if a > b { Ordering.Greater }
+    else { Ordering.Equal }
+}
+
+priv fn flip_ord(o: Ordering, asc: bool) -> Ordering {
+    if asc { return o }
+    match o {
+        .Less => .Greater
+        .Greater => .Less
+        .Equal => .Equal
+    }
+}
+
+pub fn sort_search_results(mut items: Vec<SearchResult>, col: ColumnKind, asc: bool) {
+    items.sort_by { a, b =>
+        let raw = match col {
+            .Name => cmp_str_ci(a.name, b.name)
+            .Kind => cmp_str_ci(a.kind, b.kind)
+            .DateModified => cmp_i64(a.modified_epoch, b.modified_epoch)
+            .DateCreated => cmp_i64(a.created_epoch, b.created_epoch)
+            .DateLastUsed => cmp_i64(a.last_used_epoch, b.last_used_epoch)
+            .FileSize => cmp_u64(a.size_bytes, b.size_bytes)
+            .ParentFolder => cmp_str_ci(a.parent_dir, b.parent_dir)
+            .FilePath => cmp_str_ci(a.path, b.path)
+            .FileExtension => cmp_str_ci(a.ext, b.ext)
+            .Tags => cmp_str_ci(std.text.join(a.tags, ","), std.text.join(b.tags, ","))
+        }
+        flip_ord(raw, asc)
+    }
 }
