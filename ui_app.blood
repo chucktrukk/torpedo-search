@@ -201,13 +201,21 @@ priv fn remove_str_at(xs: Vec<str>, idx: u64) -> Vec<str> {
 }
 
 priv fn human_folder_label(p: str) -> str {
-    if p == "~" { return "Home" }
-    if p == "~/Library" { return "Library" }
-    if p == "~/Desktop" { return "Desktop" }
-    if p == "~/Documents" { return "Documents" }
-    if p == "~/Downloads" { return "Downloads" }
-    if p == "~/Sites" { return "Sites" }
-    p.clone()
+    let trimmed = p.trim()
+    if trimmed == "~" || trimmed == "~/" { return "Home" }
+    if trimmed == "/" { return "Macintosh HD" }
+    let s = trimmed
+    while s.len() > 1u64 && s.ends_with("/") {
+        s = s[0..s.len() - 1u64].clone()
+    }
+    let parts = s.split("/")
+    if !parts.is_empty() {
+        let last = parts[parts.len() - 1u64]
+        if !last.is_empty() {
+            return last.clone()
+        }
+    }
+    s
 }
 
 priv fn connector_word(op: BoolOp) -> str {
@@ -1139,9 +1147,53 @@ priv fn draw_main_workspace(s: AppState, p: Palette, mut v: ui.View<Msg>) {
         draw_hline(p, "hdr-sep", mut v)
         draw_quick_search_bar(s, p, mut v)
         draw_criteria_builder(s, p, mut v)
-        draw_scopes_and_filter_bar(s, p, mut v)
+        let (tip_path, tip_excl) = draw_scopes_and_filter_bar(s, p, mut v)
         draw_hline(p, "scope-sep", mut v)
-        draw_results_area(s, p, mut v)
+        v.stack("results-stack", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            v.col("results-col", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+                draw_results_area(s, p, mut v)
+            }
+            if !tip_path.is_empty() {
+                draw_folder_tooltip_overlay(tip_path, tip_excl, p, mut v)
+            }
+        }
+    }
+}
+
+priv fn draw_folder_tooltip_overlay(full_path: str, is_excl: bool, p: Palette, mut v: ui.View<Msg>) {
+    let st_wrap = v.style(ui.Style {
+        pad: ui.Insets { left: 20.0, top: 6.0, right: 20.0, bottom: 0.0, specified: true }
+        overlay: true
+    })
+    let st_chip = v.style(ui.Style {
+        bg: .Some(p.primary)
+        radius: 7.0
+        pad: ui.Insets.xy(10.0, 6.0)
+        shadow_blur: 10.0
+        shadow_dy: 3.0
+        shadow_alpha: 0.22
+        overlay: true
+    })
+    let st_txt = v.style(ui.Style {
+        color: .Some(p.primary_fg)
+        font: font_mono()
+        overlay: true
+    })
+    let ic = if is_excl { "folder.badge.minus" } else { "folder.fill" }
+    let ic_col = if is_excl { p.tint_red } else { p.tint_blue }
+
+    v.col("folder-tip-layer", ui.Box { w: .Fill, h: .Hug, align: .Start, style: st_wrap }) { mut v =>
+        v.decorative()
+        v.row("folder-tip-chip", ui.Box { w: .Hug, gap: 7.0, align: .Center, style: st_chip }) { mut v =>
+            v.decorative()
+            v.icon(
+                "folder-tip-ic",
+                ic,
+                ui.Size { w: 13.0, h: 13.0 },
+                ui.IconSpec { kind: .Symbol, weight: 1u8, pt_size: 12.0, tint: .Color { color: ic_col }, overlay: true },
+            )
+            v.text("folder-tip-tx", full_path, st_txt)
+        }
     }
 }
 
@@ -1403,7 +1455,7 @@ priv fn draw_rule_row(group_id: u64, rule: CriterionRule, conn: str, p: Palette,
     }
 }
 
-priv fn draw_scopes_and_filter_bar(s: AppState, p: Palette, mut v: ui.View<Msg>) {
+priv fn draw_scopes_and_filter_bar(s: AppState, p: Palette, mut v: ui.View<Msg>) -> (str, bool) {
     let st_wrap = v.style(ui.Style { pad: ui.Insets { left: 20.0, top: 4.0, right: 20.0, bottom: 10.0, specified: true } })
     let st_incl = v.style(style_pill_include(p))
     let st_excl = v.style(style_pill_exclude(p))
@@ -1413,17 +1465,6 @@ priv fn draw_scopes_and_filter_bar(s: AppState, p: Palette, mut v: ui.View<Msg>)
     let st_ghost_txt = v.style(ui.Style { color: .Some(p.muted_fg), font: font_small_medium() })
     let st_active = v.style(style_pill_active(p))
     let st_active_txt = v.style(ui.Style { color: .Some(p.highlight_fg), font: font_small_medium() })
-    let st_hover_path = v.style(ui.Style {
-        bg: .Some(p.surface_subtle)
-        border: .Some(p.border)
-        border_w: 1.0
-        color: .Some(p.muted_fg)
-        radius: 5.0
-        pad: ui.Insets.xy(7.0, 2.5)
-        font: font_mono()
-        animate: true
-        fade_enter: true
-    })
     let st_add_icon = v.style(ui.Style {
         bg: .Some(p.bg)
         hover_bg: .Some(p.accent_hover)
@@ -1435,9 +1476,11 @@ priv fn draw_scopes_and_filter_bar(s: AppState, p: Palette, mut v: ui.View<Msg>)
         animate: true
     })
 
+    let tip_path = ""
+    let tip_excl = false
+
     v.col("scopes-wrap", ui.Box { gap: 6.0, style: st_wrap }) { mut v =>
-        // Row 1: Included folders (cobalt folder icon + blue pills + finder picker, zero redundant words)
-        let hover_incl_path = ""
+        // Row 1: Included folders (tip-end folder names only; full path floats in overlay tooltip on hover)
         v.row("scope-in-row", ui.Box { justify: .SpaceBetween, align: .Center }) { mut v =>
             v.row("scope-in-grp", ui.Box { w: .Hug, gap: 6.0, align: .Center }) { mut v =>
                 v.col("sc-ic-col", ui.Box { w: .Fixed { pt: 22.0 }, align: .Center }) { mut v =>
@@ -1448,13 +1491,11 @@ priv fn draw_scopes_and_filter_bar(s: AppState, p: Palette, mut v: ui.View<Msg>)
                     let lbl = human_folder_label(raw)
                     v.button_styled("sc-$i", "$lbl ×", st_incl, Msg.RemoveScope { idx: i })
                     if v.is_hovered(v.last_id()) {
-                        hover_incl_path = expand_home_display(raw, s.home_dir)
+                        tip_path = expand_home_display(raw, s.home_dir)
+                        tip_excl = false
                     }
                 }
                 draw_icon_btn("sc-pick", "plus", p.tint_blue, "", st_add_icon, st_ghost_txt, Msg.PickScopeFolder, mut v)
-                if !hover_incl_path.is_empty() {
-                    v.text("sc-hover-path", hover_incl_path, st_hover_path)
-                }
             }
 
             let pf_on = s.show_post_filter || !s.post_filter.pattern.is_empty()
@@ -1462,7 +1503,7 @@ priv fn draw_scopes_and_filter_bar(s: AppState, p: Palette, mut v: ui.View<Msg>)
                 "pf-tog",
                 "line.3.horizontal.decrease",
                 if pf_on { p.highlight_fg } else { p.muted_fg },
-                if pf_on { "Filter" } else { "Filter" },
+                "Filter",
                 if pf_on { st_active } else { st_ghost },
                 if pf_on { st_active_txt } else { st_ghost_txt },
                 Msg.TogglePostFilterBar,
@@ -1470,8 +1511,7 @@ priv fn draw_scopes_and_filter_bar(s: AppState, p: Palette, mut v: ui.View<Msg>)
             )
         }
 
-        // Row 2: Excluded folders (crimson folder-minus icon + red pills + finder picker, stacked cleanly below)
-        let hover_excl_path = ""
+        // Row 2: Excluded folders (tip-end folder names only; full path floats in overlay tooltip on hover)
         v.row("scope-ex-row", ui.Box { justify: .SpaceBetween, align: .Center }) { mut v =>
             v.row("scope-ex-grp", ui.Box { w: .Hug, gap: 6.0, align: .Center }) { mut v =>
                 v.col("ex-ic-col", ui.Box { w: .Fixed { pt: 22.0 }, align: .Center }) { mut v =>
@@ -1482,13 +1522,11 @@ priv fn draw_scopes_and_filter_bar(s: AppState, p: Palette, mut v: ui.View<Msg>)
                     let lbl = human_folder_label(raw)
                     v.button_styled("ex-$i", "$lbl ×", st_excl, Msg.RemoveExclude { idx: i })
                     if v.is_hovered(v.last_id()) {
-                        hover_excl_path = expand_home_display(raw, s.home_dir)
+                        tip_path = expand_home_display(raw, s.home_dir)
+                        tip_excl = true
                     }
                 }
                 draw_icon_btn("ex-pick", "plus", p.tint_red, "", st_add_icon, st_ghost_txt, Msg.PickExcludeFolder, mut v)
-                if !hover_excl_path.is_empty() {
-                    v.text("ex-hover-path", hover_excl_path, st_hover_path)
-                }
             }
         }
 
@@ -1504,6 +1542,7 @@ priv fn draw_scopes_and_filter_bar(s: AppState, p: Palette, mut v: ui.View<Msg>)
             }
         }
     }
+    (tip_path, tip_excl)
 }
 
 priv fn draw_results_area(s: AppState, p: Palette, mut v: ui.View<Msg>) {
@@ -1753,7 +1792,7 @@ priv fn draw_preview_pane(s: AppState, p: Palette, mut v: ui.View<Msg>) {
                         }
                     }
 
-                    if !pv.meta.is_dir && (!s.preview_visual_tab || !has_thumb) {
+                    if !pv.meta.is_dir && (!s.preview_visual_tab || !has_thumb) && (pv.loading || !pv.lines.is_empty()) {
                         draw_hline(p, "pv-sep-2", mut v)
 
                         // Content preview header + scrollable text lines
