@@ -8,7 +8,7 @@ Package {
         Dep { name: "ui.app", source: .Blood, allow_ffi: true }
     ]
     ffi: Ffi {
-        symbols: ["ts_mdquery_*"]
+        symbols: ["ts_mdquery_*", "ts_file_*", "ts_preview_*"]
         macos: Link {
             c_sources: ["c/mdquery_bridge.c"]
             frameworks: ["CoreServices"]

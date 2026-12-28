@@ -39,7 +39,9 @@ priv fn render_screenshot(mode: str, out_path: str) -> u8 needs { MdBridge, std.
     if mode == "dark" {
         st.dark = true
     }
-    if mode == "groups" {
+    if mode == "pdf" {
+        let _ = reduce_pure(mut st, move Msg.ApplyTemplate { idx: 1u64 })
+    } else if mode == "groups" {
         st.active_title = "Q4 Docs & Notes"
         st.quick_query = "modified:7d"
         let _ = reduce_pure(mut st, move Msg.SetRuleValue { group_id: 1u64, rule_id: 2u64, value: "torpedo" })
@@ -76,7 +78,18 @@ priv fn render_screenshot(mode: str, out_path: str) -> u8 needs { MdBridge, std.
     st.results = move items
     if !st.results.is_empty() {
         st.selected_idx = .Some(0u64)
-        st.preview = .Some(extract_file_preview_fast(st.results[0].path, st.highlight_terms))
+        let (pv, pgen) = begin_file_preview(st.results[0].path, st.highlight_terms)
+        if pgen != 0u64 {
+            // Wait briefly in screenshot mode so PDF/binary text preview populates cleanly
+            for _ in 0..40 {
+                let done = poll_file_preview(pgen, mut pv, st.highlight_terms)
+                if done { break }
+                let sleep_cmd = std.sys.command("/bin/sleep")
+                sleep_cmd.args.push("0.05")
+                let _: Option<std.sys.Output> = try std.sys.Process.run(sleep_cmd)
+            }
+        }
+        st.preview = .Some(move pv)
     }
 
     let theme = if st.dark { ui.tokens.Theme.Dark } else { ui.tokens.Theme.Light }
@@ -121,7 +134,8 @@ pub fn main() -> u8 {
             state.results = move init_items
             if !state.results.is_empty() {
                 state.selected_idx = .Some(0u64)
-                state.preview = .Some(extract_file_preview_fast(state.results[0].path, state.highlight_terms))
+                let (pv, _) = begin_file_preview(state.results[0].path, state.highlight_terms)
+                state.preview = .Some(move pv)
             }
 
             provide { ui.WindowHost } {

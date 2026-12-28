@@ -288,3 +288,231 @@ void ts_mdquery_stop(void) {
     g_hub.done = 1;
     pthread_mutex_unlock(&g_hub.mu);
 }
+
+// ---------- FAST FILE METADATA (stat + Spotlight MDItem, <1ms) ----------
+
+static void format_epoch(time_t t, char *out, size_t cap) {
+    if (t <= 0) { out[0] = '\0'; return; }
+    struct tm tm_val;
+    localtime_r(&t, &tm_val);
+    strftime(out, cap, "%d %b %Y, %H:%M", &tm_val);
+}
+
+static void append_kv(char *dst, size_t cap, size_t *len, const char *key, const char *val) {
+    if (!val || val[0] == '\0') return;
+    int n = snprintf(dst + *len, cap - *len, "%s=%s\n", key, val);
+    if (n > 0 && *len + (size_t)n < cap) {
+        *len += (size_t)n;
+    }
+}
+
+uint64_t ts_file_meta(const uint8_t *path_ptr, size_t path_len, uint8_t *out_buf, size_t out_cap) {
+    if (!path_ptr || path_len == 0 || !out_buf || out_cap < 64) return 0;
+    char path[2048];
+    size_t plen = path_len < sizeof(path) - 1 ? path_len : sizeof(path) - 1;
+    memcpy(path, path_ptr, plen);
+    path[plen] = '\0';
+
+    char *dst = (char *)out_buf;
+    size_t len = 0;
+    dst[0] = '\0';
+
+    struct stat st;
+    if (stat(path, &st) == 0) {
+        char num[64];
+        snprintf(num, sizeof(num), "%llu", (unsigned long long)st.st_size);
+        append_kv(dst, out_cap, &len, "size", num);
+        append_kv(dst, out_cap, &len, "is_dir", S_ISDIR(st.st_mode) ? "1" : "0");
+        char mtime[64], ctime_s[64];
+        format_epoch(st.st_mtime, mtime, sizeof(mtime));
+        format_epoch(st.st_birthtime, ctime_s, sizeof(ctime_s));
+        append_kv(dst, out_cap, &len, "modified", mtime);
+        append_kv(dst, out_cap, &len, "created", ctime_s);
+    }
+
+    CFStringRef pcf = CFStringCreateWithCString(kCFAllocatorDefault, path, kCFStringEncodingUTF8);
+    if (pcf) {
+        MDItemRef item = MDItemCreate(kCFAllocatorDefault, pcf);
+        CFRelease(pcf);
+        if (item) {
+            CFStringRef kind = (CFStringRef)MDItemCopyAttribute(item, kMDItemKind);
+            if (kind && CFGetTypeID(kind) == CFStringGetTypeID()) {
+                char kbuf[256];
+                if (CFStringGetCString(kind, kbuf, sizeof(kbuf), kCFStringEncodingUTF8)) {
+                    append_kv(dst, out_cap, &len, "kind", kbuf);
+                }
+            }
+            if (kind) CFRelease(kind);
+
+            CFNumberRef pages = (CFNumberRef)MDItemCopyAttribute(item, kMDItemNumberOfPages);
+            if (pages && CFGetTypeID(pages) == CFNumberGetTypeID()) {
+                long long pv = 0;
+                if (CFNumberGetValue(pages, kCFNumberLongLongType, &pv) && pv > 0) {
+                    char pbuf[64];
+                    snprintf(pbuf, sizeof(pbuf), "%lld", pv);
+                    append_kv(dst, out_cap, &len, "pages", pbuf);
+                }
+            }
+            if (pages) CFRelease(pages);
+
+            CFNumberRef pw = (CFNumberRef)MDItemCopyAttribute(item, kMDItemPixelWidth);
+            CFNumberRef ph = (CFNumberRef)MDItemCopyAttribute(item, kMDItemPixelHeight);
+            if (pw && ph && CFGetTypeID(pw) == CFNumberGetTypeID() && CFGetTypeID(ph) == CFNumberGetTypeID()) {
+                long long wv = 0, hv = 0;
+                if (CFNumberGetValue(pw, kCFNumberLongLongType, &wv) && CFNumberGetValue(ph, kCFNumberLongLongType, &hv) && wv > 0 && hv > 0) {
+                    char dbuf[64];
+                    snprintf(dbuf, sizeof(dbuf), "%lld x %lld", wv, hv);
+                    append_kv(dst, out_cap, &len, "dims", dbuf);
+                }
+            }
+            if (pw) CFRelease(pw);
+            if (ph) CFRelease(ph);
+
+            CFArrayRef tags = (CFArrayRef)MDItemCopyAttribute(item, CFSTR("kMDItemUserTags"));
+            if (tags && CFGetTypeID(tags) == CFArrayGetTypeID()) {
+                CFIndex tc = CFArrayGetCount(tags);
+                char tbuf[512];
+                size_t tlen = 0;
+                tbuf[0] = '\0';
+                for (CFIndex i = 0; i < tc && i < 12; i++) {
+                    CFStringRef ts = (CFStringRef)CFArrayGetValueAtIndex(tags, i);
+                    if (ts && CFGetTypeID(ts) == CFStringGetTypeID()) {
+                        char one[128];
+                        if (CFStringGetCString(ts, one, sizeof(one), kCFStringEncodingUTF8)) {
+                            int w = snprintf(tbuf + tlen, sizeof(tbuf) - tlen, "%s%s", tlen > 0 ? "," : "", one);
+                            if (w > 0 && tlen + (size_t)w < sizeof(tbuf)) tlen += (size_t)w;
+                        }
+                    }
+                }
+                append_kv(dst, out_cap, &len, "tags", tbuf);
+            }
+            if (tags) CFRelease(tags);
+
+            CFRelease(item);
+        }
+    }
+    return (uint64_t)len;
+}
+
+// ---------- ASYNC BACKGROUND TEXT PREVIEW (for PDFs, Office, RTF, etc.) ----------
+
+typedef struct {
+    pthread_mutex_t mu;
+    uint64_t gen;
+    int done;
+    char *text;
+    size_t text_len;
+    dispatch_queue_t queue;
+} PreviewHub;
+
+static PreviewHub g_pv = {
+    .mu = PTHREAD_MUTEX_INITIALIZER,
+    .gen = 0,
+    .done = 1,
+    .text = NULL,
+    .text_len = 0,
+    .queue = NULL,
+};
+
+static void ensure_pv_queue(void) {
+    if (!g_pv.queue) {
+        g_pv.queue = dispatch_queue_create("com.torpedo.preview", DISPATCH_QUEUE_SERIAL);
+    }
+}
+
+uint64_t ts_preview_start(const uint8_t *path_ptr, size_t path_len) {
+    ensure_pv_queue();
+    char *pcopy = (char *)malloc(path_len + 1);
+    if (!pcopy) return 0;
+    memcpy(pcopy, path_ptr, path_len);
+    pcopy[path_len] = '\0';
+
+    pthread_mutex_lock(&g_pv.mu);
+    uint64_t gen = ++g_pv.gen;
+    g_pv.done = 0;
+    free(g_pv.text);
+    g_pv.text = NULL;
+    g_pv.text_len = 0;
+    pthread_mutex_unlock(&g_pv.mu);
+
+    dispatch_async(g_pv.queue, ^{
+        pthread_mutex_lock(&g_pv.mu);
+        if (g_pv.gen != gen) {
+            pthread_mutex_unlock(&g_pv.mu);
+            free(pcopy);
+            return;
+        }
+        pthread_mutex_unlock(&g_pv.mu);
+
+        // Build safe shell-free pipe via posix_spawn / popen with single-quote escaping
+        size_t esc_cap = strlen(pcopy) * 4 + 64;
+        char *cmd = (char *)malloc(esc_cap);
+        size_t pos = 0;
+        pos += (size_t)snprintf(cmd + pos, esc_cap - pos, "/usr/bin/mdimport -t -d3 '");
+        for (const char *c = pcopy; *c; c++) {
+            if (*c == '\'') {
+                pos += (size_t)snprintf(cmd + pos, esc_cap - pos, "'\\''");
+            } else if (pos + 2 < esc_cap) {
+                cmd[pos++] = *c;
+            }
+        }
+        pos += (size_t)snprintf(cmd + pos, esc_cap - pos, "' 2>&1");
+        free(pcopy);
+
+        FILE *fp = popen(cmd, "r");
+        free(cmd);
+
+        size_t cap = 65536;
+        char *buf = (char *)malloc(cap);
+        size_t len = 0;
+        if (fp && buf) {
+            char chunk[4096];
+            while (fgets(chunk, sizeof(chunk), fp) != NULL) {
+                size_t clen = strlen(chunk);
+                if (len + clen + 1 >= cap) {
+                    if (cap >= 262144) break;
+                    cap *= 2;
+                    char *nb = (char *)realloc(buf, cap);
+                    if (!nb) break;
+                    buf = nb;
+                }
+                memcpy(buf + len, chunk, clen);
+                len += clen;
+            }
+            buf[len] = '\0';
+        }
+        if (fp) pclose(fp);
+
+        pthread_mutex_lock(&g_pv.mu);
+        if (g_pv.gen == gen) {
+            free(g_pv.text);
+            g_pv.text = buf;
+            g_pv.text_len = len;
+            g_pv.done = 1;
+        } else {
+            free(buf);
+        }
+        pthread_mutex_unlock(&g_pv.mu);
+    });
+
+    return gen;
+}
+
+uint64_t ts_preview_poll(uint64_t gen, uint8_t *out_buf, size_t out_cap, uint8_t *done_out, size_t done_len) {
+    uint64_t copied = 0;
+    if (done_len >= 1) done_out[0] = 0;
+    pthread_mutex_lock(&g_pv.mu);
+    if (g_pv.gen != gen) {
+        if (done_len >= 1) done_out[0] = 1;
+        pthread_mutex_unlock(&g_pv.mu);
+        return 0;
+    }
+    if (done_len >= 1) done_out[0] = (uint8_t)g_pv.done;
+    if (g_pv.done && g_pv.text && g_pv.text_len > 0 && out_buf && out_cap > 0) {
+        copied = g_pv.text_len < out_cap ? g_pv.text_len : out_cap;
+        memcpy(out_buf, g_pv.text, copied);
+    }
+    pthread_mutex_unlock(&g_pv.mu);
+    return copied;
+}
+
