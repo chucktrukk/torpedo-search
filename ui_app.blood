@@ -1137,6 +1137,7 @@ priv fn draw_sidebar(s: AppState, p: Palette, mut v: ui.View<Msg>) {
         radius: 6.0
         pad: ui.Insets.xy(8.0, 6.0)
         animate: true
+        transition: tr_micro()
     })
     let st_item_row_active = v.style(ui.Style {
         bg: .Some(p.sidebar_active)
@@ -1145,6 +1146,7 @@ priv fn draw_sidebar(s: AppState, p: Palette, mut v: ui.View<Msg>) {
         radius: 6.0
         pad: ui.Insets.xy(8.0, 6.0)
         animate: true
+        transition: tr_micro()
     })
     let st_item_txt = v.style(ui.Style { color: .Some(p.fg), font: font_body() })
     let st_count_txt = v.style(ui.Style { color: .Some(p.muted_fg), font: font_section() })
@@ -1283,6 +1285,8 @@ priv fn draw_ai_search_bar(s: AppState, p: Palette, mut v: ui.View<Msg>) {
         animate: true
         fade_enter: true
         fade_exit: true
+        group_opacity: true
+        transition: tr_layout()
     })
     let st_box = v.style(ui.Style {
         bg: .Some(p.bg)
@@ -1394,7 +1398,15 @@ priv fn draw_path_breadcrumb_bar(s: AppState, p: Palette, mut v: ui.View<Msg>) {
 }
 
 priv fn draw_main_workspace(s: AppState, p: Palette, mut v: ui.View<Msg>) {
-    let st_left_pane = v.style(ui.Style { bg: .Some(p.surface_subtle) })
+    let st_left_pane = v.style(ui.Style {
+        bg: .Some(p.surface_subtle)
+        animate: true
+        fade_enter: true
+        fade_exit: true
+        transition: tr_layout()
+        overscroll: .Stretch
+        scroll_fade_top: 10u8
+    })
     v.col("workspace", ui.Box { w: .Fill, h: .Fill }) { mut v =>
         draw_header(s, p, mut v)
         draw_hline(p, "hdr-sep", mut v)
@@ -1453,13 +1465,19 @@ priv fn draw_folder_tooltip_overlay(full_path: str, is_excl: bool, p: Palette, m
         overlay: true
     })
     let st_chip = v.style(ui.Style {
-        bg: .Some(p.primary)
+        bg: .Some(ui.Color.with_alpha(p.primary, 0.92))
         radius: 7.0
         pad: ui.Insets.xy(10.0, 6.0)
-        shadow_blur: 10.0
-        shadow_dy: 3.0
+        shadow_blur: 12.0
+        shadow_dy: 4.0
         shadow_alpha: 0.22
         overlay: true
+        frost: 0.72
+        animate: true
+        fade_enter: true
+        fade_exit: true
+        group_opacity: true
+        transition: tr_overlay()
     })
     let st_txt = v.style(ui.Style {
         color: .Some(p.primary_fg)
@@ -1592,8 +1610,18 @@ priv fn draw_bool_segment(
         shadow_dy: 1.0
         shadow_alpha: 0.08
         animate: true
+        transition: tr_micro()
     })
-    let st_off = v.style(ui.Style { bg: .Some(p.muted), hover_bg: .Some(p.sidebar_active), color: .Some(p.muted_fg), radius: 4.5, pad: ui.Insets.xy(8.0, 3.0), font: font_small(), animate: true })
+    let st_off = v.style(ui.Style {
+        bg: .Some(p.muted)
+        hover_bg: .Some(p.sidebar_active)
+        color: .Some(p.muted_fg)
+        radius: 4.5
+        pad: ui.Insets.xy(8.0, 3.0)
+        font: font_small()
+        animate: true
+        transition: tr_micro()
+    })
 
     v.row(key_prefix, ui.Box { w: .Hug, gap: 2.0, align: .Center, style: st_wrap }) { mut v =>
         v.button_styled("$key_prefix-all", "All (AND)", if current is .All { st_on } else { st_off }, on_all.clone())
@@ -1616,6 +1644,8 @@ priv fn draw_criteria_builder(s: AppState, p: Palette, mut v: ui.View<Msg>) {
         animate: true
         fade_enter: true
         fade_exit: true
+        group_opacity: true
+        transition: tr_layout()
     })
     let st_conn_and = v.style(style_pill_neutral(p))
     let st_conn_or = v.style(style_pill_active(p))
@@ -1740,7 +1770,7 @@ priv fn draw_rule_row(group_id: u64, rule: CriterionRule, conn: str, p: Palette,
     let st_ghost = v.style(style_btn_ghost(p, surface))
     let st_conn = v.style(ui.Style { color: .Some(p.muted_fg), font: font_section() })
 
-    let st_row_anim = v.style(ui.Style { animate: true, fade_enter: true, fade_exit: true })
+    let st_row_anim = v.style(ui.Style { animate: true, fade_enter: true, fade_exit: true, group_opacity: true, transition: tr_layout() })
     v.row(key_prefix, ui.Box { gap: 6.0, align: .Center, style: st_row_anim }) { mut v =>
         v.col("$key_prefix-c", ui.Box { w: .Fixed { pt: 44.0 } }) { mut v =>
             v.text("$key_prefix-ct", conn, st_conn)
@@ -1871,8 +1901,8 @@ priv fn draw_results_area(s: AppState, p: Palette, mut v: ui.View<Msg>) {
     let st_primary = v.style(style_btn_primary(p))
     let st_th_row = v.style(ui.Style { bg: .Some(p.sidebar), pad: ui.Insets.xy(20.0, 7.0) })
     let st_th = v.style(ui.Style { color: .Some(p.muted_fg), font: font_section() })
-    let st_row = v.style(ui.Style { bg: .Some(p.bg), hover_bg: .Some(p.accent_hover), pad: ui.Insets.xy(20.0, 8.0) })
-    let st_row_sel = v.style(ui.Style { bg: .Some(p.highlight_bg), hover_bg: .Some(p.highlight_bg), pad: ui.Insets.xy(20.0, 8.0) })
+    let st_row = v.style(ui.Style { bg: .Some(p.bg), hover_bg: .Some(p.accent_hover), pad: ui.Insets.xy(20.0, 8.0), animate: true, transition: tr_micro() })
+    let st_row_sel = v.style(ui.Style { bg: .Some(p.highlight_bg), hover_bg: .Some(p.highlight_bg), pad: ui.Insets.xy(20.0, 8.0), animate: true, transition: tr_micro() })
     let st_name = v.style(ui.Style { color: .Some(p.fg), font: font_medium() })
     let st_path = v.style(ui.Style { color: .Some(p.muted_fg), font: font_mono() })
     let st_ext = v.style(ui.Style { color: .Some(p.muted_fg), font: font_section() })
@@ -1896,7 +1926,18 @@ priv fn draw_results_area(s: AppState, p: Palette, mut v: ui.View<Msg>) {
         return
     }
 
-    let st_menu_bar = v.style(ui.Style { bg: .Some(p.surface_subtle), border: .Some(p.border), border_w: 1.0, radius: 8.0, pad: ui.Insets.xy(10.0, 7.0), animate: true, fade_enter: true, fade_exit: true })
+    let st_menu_bar = v.style(ui.Style {
+        bg: .Some(p.surface_subtle)
+        border: .Some(p.border)
+        border_w: 1.0
+        radius: 8.0
+        pad: ui.Insets.xy(10.0, 7.0)
+        animate: true
+        fade_enter: true
+        fade_exit: true
+        group_opacity: true
+        transition: tr_overlay()
+    })
     let st_menu_btn = v.style(ui.Style {
         bg: .Some(p.bg)
         hover_bg: .Some(p.accent_hover)
@@ -1937,7 +1978,7 @@ priv fn draw_results_area(s: AppState, p: Palette, mut v: ui.View<Msg>) {
     }
     draw_hline(p, "res-th-sep", mut v)
 
-    let st_scroll_fade = v.style(ui.Style { scroll_fade_top: 12u8 })
+    let st_scroll_fade = v.style(ui.Style { scroll_fade_top: 14u8, overscroll: .Stretch })
     v.scroll("res-list", ui.Box { w: .Fill, h: .Fill, style: st_scroll_fade }) { mut v =>
         for i in 0..s.results.len() {
             let item = s.results[i]
@@ -2007,7 +2048,7 @@ priv fn draw_fact_row(key: str, label: str, val: str, p: Palette, mut v: ui.View
 }
 
 priv fn draw_preview_pane(s: AppState, p: Palette, mut v: ui.View<Msg>) {
-    let st_wrap = v.style(ui.Style { bg: .Some(p.sidebar), animate: true, fade_enter: true, fade_exit: true })
+    let st_wrap = v.style(ui.Style { bg: .Some(p.sidebar), animate: true, fade_enter: true, fade_exit: true, transition: tr_layout() })
     let st_pv_hdr = v.style(ui.Style { pad: ui.Insets { left: 16.0, top: 34.0, right: 14.0, bottom: 10.0, specified: true } })
     let st_pv_body = v.style(ui.Style { pad: ui.Insets.xy(16.0, 12.0) })
     let st_title = v.style(ui.Style { color: .Some(p.fg), font: font_title() })
@@ -2097,6 +2138,10 @@ priv fn draw_preview_pane(s: AppState, p: Palette, mut v: ui.View<Msg>) {
                         shadow_blur: 6.0
                         shadow_dy: 2.0
                         shadow_alpha: 0.06
+                        animate: true
+                        fade_enter: true
+                        group_opacity: true
+                        transition: tr_layout()
                     })
                     v.row("pv-thumb-frame", ui.Box { w: .Fill, justify: .Center, align: .Center, style: st_tbox }) { mut v =>
                         v.image("pv-thumb-img", ui.Size { w: s.thumb_w, h: s.thumb_h }, s.thumb_img_id)
@@ -2112,6 +2157,9 @@ priv fn draw_preview_pane(s: AppState, p: Palette, mut v: ui.View<Msg>) {
                             border_w: 1.0
                             radius: 7.0
                             pad: ui.Insets.xy(10.0, 7.0)
+                            animate: true
+                            fade_enter: true
+                            transition: tr_micro()
                         })
                         let st_stat_k = v.style(ui.Style { color: .Some(p.muted_fg), font: font_section() })
                         let st_stat_v = v.style(ui.Style { color: .Some(p.fg), font: font_medium() })

@@ -109,6 +109,19 @@ pub fn palette_for(dark: bool) -> Palette {
     if dark { dark_palette() } else { light_palette() }
 }
 
+// Calibrated Metal GPU motion curves (Operate mode: fast, crisp, zero bounce-by-reflex).
+pub fn tr_micro() -> ui.Transition {
+    ui.Transition.Curve(motion.Spring { duration: 0.14, bounce: 0.0 })
+}
+
+pub fn tr_layout() -> ui.Transition {
+    ui.Transition.Curve(motion.Spring { duration: 0.25, bounce: 0.04 })
+}
+
+pub fn tr_overlay() -> ui.Transition {
+    ui.Transition.Curve(motion.Spring { duration: 0.16, bounce: 0.0 })
+}
+
 pub fn font_body() -> ui.Font {
     ui.Font { size_pt: 13.0, face: ui.FACE_REGULAR, explicit_face: true }
 }
@@ -150,6 +163,7 @@ pub fn style_btn_primary(p: Palette) -> ui.Style {
         shadow_dy: 1.0
         shadow_alpha: 0.12
         animate: true
+        transition: tr_micro()
     }
 }
 
@@ -168,6 +182,7 @@ pub fn style_btn_outline(p: Palette) -> ui.Style {
         shadow_dy: 1.0
         shadow_alpha: 0.04
         animate: true
+        transition: tr_micro()
     }
 }
 
@@ -180,6 +195,8 @@ pub fn style_btn_ghost(p: Palette, surface: ui.Color) -> ui.Style {
         radius: 6.0
         pad: ui.Insets.xy(8.0, 5.0)
         font: font_small_medium()
+        animate: true
+        transition: tr_micro()
     }
 }
 
@@ -193,6 +210,7 @@ pub fn style_sidebar_item(p: Palette, active: bool) -> ui.Style {
         pad: ui.Insets.xy(9.0, 6.0)
         font: if active { font_medium() } else { font_body() }
         animate: true
+        transition: tr_micro()
     }
 }
 
@@ -205,6 +223,10 @@ pub fn style_pill_active(p: Palette) -> ui.Style {
         radius: 6.0
         pad: ui.Insets.xy(9.0, 4.5)
         font: font_small_medium()
+        animate: true
+        fade_enter: true
+        fade_exit: true
+        transition: tr_micro()
     }
 }
 
@@ -217,6 +239,10 @@ pub fn style_pill_neutral(p: Palette) -> ui.Style {
         radius: 6.0
         pad: ui.Insets.xy(9.0, 4.5)
         font: font_small_medium()
+        animate: true
+        fade_enter: true
+        fade_exit: true
+        transition: tr_micro()
     }
 }
 
@@ -230,6 +256,9 @@ pub fn style_pill_include(p: Palette) -> ui.Style {
         pad: ui.Insets.xy(9.0, 4.5)
         font: font_small_medium()
         animate: true
+        fade_enter: true
+        fade_exit: true
+        transition: tr_micro()
     }
 }
 
@@ -243,6 +272,9 @@ pub fn style_pill_exclude(p: Palette) -> ui.Style {
         pad: ui.Insets.xy(9.0, 4.5)
         font: font_small_medium()
         animate: true
+        fade_enter: true
+        fade_exit: true
+        transition: tr_micro()
     }
 }
 
