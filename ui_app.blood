@@ -6,6 +6,7 @@ namespace torpedo_search;
 pub enum Msg {
     ToggleTheme
     ToggleRawQuery
+    SetCursor { cursor: ui.PointerCursor }
     ToggleFiltersLayout
     ToggleAiBar
     SetAiPrompt { value: str }
@@ -50,12 +51,25 @@ pub enum Msg {
     ApplyTemplate { idx: u64 }
     SetSaveTemplateName { value: str }
     SaveCurrentAsTemplate
+    ToggleTemplateMenu { idx: u64 }
+    UpdateTemplate { idx: u64 }
+    StartRenameTemplate { idx: u64 }
+    SetRenameTemplateInput { value: str }
+    CommitRenameTemplate
+    DeleteTemplate { idx: u64 }
     ApplyTagClass { idx: u64 }
+    ToggleTagClassMenu { idx: u64 }
+    SetEditTagClassName { value: str }
+    SetEditTagClassTags { value: str }
+    CommitEditTagClass
+    DeleteTagClass { idx: u64 }
     ToggleActiveTag { tag: str }
+    ClearActiveTags
     ToggleTagsMatchAll
     SetNewTagClassName { value: str }
     SetNewTagClassTags { value: str }
     SaveNewTagClass
+    CopyPreviewText
     // Results & preview
     PollSearch
     PollPreview
@@ -110,6 +124,14 @@ pub struct AppState {
     pub picker_gen: u64 = 0u64
     pub picker_is_exclude: bool = false
     pub copied_notice: bool = false
+    pub copied_text_notice: bool = false
+    pub active_cursor: ui.PointerCursor = .Default
+    pub tpl_menu_idx: Option<u64> = .None
+    pub tpl_rename_idx: Option<u64> = .None
+    pub tpl_rename_input: str = ""
+    pub tc_edit_idx: Option<u64> = .None
+    pub tc_edit_name: str = ""
+    pub tc_edit_tags: str = ""
     pub home_dir: str = ""
     pub active_title: str = "Recent Files"
     pub next_id: u64 = 100u64
@@ -350,6 +372,13 @@ pub fn reduce_pure(mut s: AppState, move msg: Msg) -> u8 {
         }
         .ToggleRawQuery => {
             s.show_raw_query = !s.show_raw_query
+            0u8
+        }
+        .SetCursor { cursor } => {
+            if s.active_cursor != cursor {
+                s.active_cursor = cursor
+                return 17u8
+            }
             0u8
         }
         .ToggleFiltersLayout => {
@@ -664,6 +693,76 @@ pub fn reduce_pure(mut s: AppState, move msg: Msg) -> u8 {
             s.status_notice = "Saved template"
             2u8
         }
+        .ToggleTemplateMenu { idx } => {
+            s.tpl_rename_idx = .None
+            if s.tpl_menu_idx is .Some(cur) && cur == idx {
+                s.tpl_menu_idx = .None
+            } else {
+                s.tpl_menu_idx = .Some(idx)
+            }
+            0u8
+        }
+        .UpdateTemplate { idx } => {
+            if idx < s.store.templates.len() {
+                let nm = s.store.templates[idx].name.clone()
+                s.store.templates[idx] = SearchTemplate {
+                    name: nm.clone()
+                    quick_query: s.quick_query.clone()
+                    root_group: s.root_group.clone()
+                    search_scopes: s.search_scopes.clone()
+                    exclude_paths: s.exclude_paths.clone()
+                    active_tags: s.active_tags.clone()
+                    post_filter: s.post_filter.clone()
+                }
+                s.active_title = move nm
+                s.tpl_menu_idx = .None
+                s.status_notice = "Updated template"
+                return 2u8
+            }
+            0u8
+        }
+        .StartRenameTemplate { idx } => {
+            if idx < s.store.templates.len() {
+                s.tpl_rename_idx = .Some(idx)
+                s.tpl_rename_input = s.store.templates[idx].name.clone()
+            }
+            0u8
+        }
+        .SetRenameTemplateInput { value } => {
+            s.tpl_rename_input = move value
+            0u8
+        }
+        .CommitRenameTemplate => {
+            if s.tpl_rename_idx is .Some(idx) && idx < s.store.templates.len() {
+                let nm = s.tpl_rename_input.trim()
+                if !nm.is_empty() {
+                    if s.active_title == s.store.templates[idx].name {
+                        s.active_title = nm.clone()
+                    }
+                    s.store.templates[idx].name = move nm
+                    s.tpl_rename_idx = .None
+                    s.tpl_menu_idx = .None
+                    s.status_notice = "Renamed template"
+                    return 2u8
+                }
+            }
+            s.tpl_rename_idx = .None
+            0u8
+        }
+        .DeleteTemplate { idx } => {
+            if idx < s.store.templates.len() {
+                let next: Vec<SearchTemplate> = []
+                for i in 0..s.store.templates.len() {
+                    if i != idx { next.push(s.store.templates[i].clone()) }
+                }
+                s.store.templates = move next
+                s.tpl_menu_idx = .None
+                s.tpl_rename_idx = .None
+                s.status_notice = "Deleted template"
+                return 2u8
+            }
+            0u8
+        }
         .ApplyTagClass { idx } => {
             if idx < s.store.tag_classes.len() {
                 let tc = s.store.tag_classes[idx].clone()
@@ -673,6 +772,64 @@ pub fn reduce_pure(mut s: AppState, move msg: Msg) -> u8 {
                 return 1u8
             }
             0u8
+        }
+        .ToggleTagClassMenu { idx } => {
+            if s.tc_edit_idx is .Some(cur) && cur == idx {
+                s.tc_edit_idx = .None
+            } else if idx < s.store.tag_classes.len() {
+                s.tc_edit_idx = .Some(idx)
+                s.tc_edit_name = s.store.tag_classes[idx].name.clone()
+                s.tc_edit_tags = std.text.join(s.store.tag_classes[idx].tags, ", ")
+            }
+            0u8
+        }
+        .SetEditTagClassName { value } => {
+            s.tc_edit_name = move value
+            0u8
+        }
+        .SetEditTagClassTags { value } => {
+            s.tc_edit_tags = move value
+            0u8
+        }
+        .CommitEditTagClass => {
+            if s.tc_edit_idx is .Some(idx) && idx < s.store.tag_classes.len() {
+                let nm = s.tc_edit_name.trim()
+                let tags: Vec<str> = []
+                for p in s.tc_edit_tags.split(",") {
+                    let t = p.trim()
+                    if !t.is_empty() { tags.push(move t) }
+                }
+                if !nm.is_empty() && !tags.is_empty() {
+                    s.store.tag_classes[idx].name = move nm
+                    s.store.tag_classes[idx].tags = move tags
+                    s.tc_edit_idx = .None
+                    s.status_notice = "Saved tag class"
+                    return 2u8
+                }
+            }
+            0u8
+        }
+        .DeleteTagClass { idx } => {
+            if idx < s.store.tag_classes.len() {
+                let next: Vec<TagClass> = []
+                for i in 0..s.store.tag_classes.len() {
+                    if i != idx { next.push(s.store.tag_classes[i].clone()) }
+                }
+                s.store.tag_classes = move next
+                s.tc_edit_idx = .None
+                s.status_notice = "Deleted tag class"
+                return 2u8
+            }
+            0u8
+        }
+        .ClearActiveTags => {
+            s.active_tags = []
+            recompute_query_preview(mut s)
+            1u8
+        }
+        .CopyPreviewText => {
+            s.copied_text_notice = true
+            18u8
         }
         .ToggleActiveTag { tag } => {
             if s.active_tags.contains(tag) {
@@ -926,6 +1083,7 @@ pub fn reduce_pure(mut s: AppState, move msg: Msg) -> u8 {
                 s.selected_idx = .Some(idx)
                 s.show_preview_pane = true
                 s.copied_notice = false
+                s.copied_text_notice = false
                 s.preview_visual_tab = is_visual_preview_ext(s.results[idx].ext)
                 return 3u8
             }
@@ -1144,6 +1302,16 @@ pub fn handle_event(mut s: AppState, move msg: Msg, mut cmds: ui.Cmds<Msg>, mut 
         } else {
             s.ai_error = "OpenCode returned invalid search JSON"
         }
+    } else if effect == 17u8 {
+        let _ = sh.set_cursor(s.active_cursor)
+    } else if effect == 18u8 {
+        if s.preview is .Some(pv) && !pv.lines.is_empty() {
+            let parts: Vec<str> = []
+            for sn in pv.lines {
+                parts.push(sn.text.clone())
+            }
+            copy_to_clipboard(std.text.join(parts, "\n"))
+        }
     } else if effect == 4u8 {
         if s.selected_idx is .Some(i) && i < s.results.len() {
             open_in_default_app(s.results[i].path)
@@ -1182,11 +1350,20 @@ priv fn draw_vsplit(p: Palette, key: str, pane: u8, mut v: ui.View<Msg>) {
     })
     let st_line = v.style(ui.Style { bg: .Some(p.border) })
     v.col(key, ui.Box { w: .Fixed { pt: 5.0 }, h: .Fill, align: .Center, style: st_hit }) { mut v =>
+        v.on_input { move ev =>
+            match ev.kind {
+                .Move => .Send(Msg.SetCursor { cursor: .ResizeEW })
+                .Leave => .Send(Msg.SetCursor { cursor: .Default })
+                .Cancel => .Send(Msg.SetCursor { cursor: .Default })
+                _ => .Pass
+            }
+        }
         v.on_drag { ev =>
             match ev.kind {
                 .Start => .Some(Msg.ResizePane { pane: pane, dx: 0.0, start: true })
                 .Move => .Some(Msg.ResizePane { pane: pane, dx: ev.dx, start: false })
-                _ => .None
+                .End => .Some(Msg.SetCursor { cursor: .Default })
+                .Cancel => .Some(Msg.SetCursor { cursor: .Default })
             }
         }
         v.rect("$key-l", ui.Box { w: .Fixed { pt: 1.0 }, h: .Fill, style: st_line })
@@ -1331,23 +1508,92 @@ priv fn draw_sidebar(s: AppState, p: Palette, mut v: ui.View<Msg>) {
                     v.text("tpl-hdr", "Templates", st_sec)
                     v.button_styled("tpl-add-tog", if s.show_save_template { "Done" } else { "+ Save" }, st_ghost, Msg.ToggleSaveTemplateDrawer)
                 }
+                let st_sub_card = v.style(ui.Style {
+                    bg: .Some(p.bg)
+                    border: .Some(p.border)
+                    border_w: 1.0
+                    radius: 7.0
+                    pad: ui.Insets.all(6.0)
+                    animate: true
+                    fade_enter: true
+                    fade_exit: true
+                    group_opacity: true
+                    transition: tr_overlay()
+                })
+                let st_mini_btn = v.style(ui.Style {
+                    bg: .Some(p.surface_subtle)
+                    hover_bg: .Some(p.sidebar_active)
+                    radius: 5.0
+                    pad: ui.Insets.xy(6.0, 3.5)
+                    animate: true
+                    transition: tr_micro()
+                })
+                let st_mini_del = v.style(ui.Style {
+                    bg: .Some(p.badge_excl_bg)
+                    hover_bg: .Some(p.badge_excl_bg)
+                    radius: 5.0
+                    pad: ui.Insets.xy(6.0, 3.5)
+                    animate: true
+                    transition: tr_micro()
+                })
+                let st_mini_txt = v.style(ui.Style { color: .Some(p.fg), font: font_section() })
+                let st_mini_del_txt = v.style(ui.Style { color: .Some(p.badge_excl_fg), font: font_section() })
+                let st_dots = v.style(ui.Style {
+                    bg: .Some(ui.Color.clear())
+                    hover_bg: .Some(p.sidebar_active)
+                    radius: 4.0
+                    pad: ui.Insets.xy(4.0, 2.0)
+                })
                 for i in 0..s.store.templates.len() {
                     let t = s.store.templates[i]
                     let is_act = s.active_title == t.name
+                    let is_open = if s.tpl_menu_idx is .Some(mi) { mi == i } else { false }
+                    let is_ren = if s.tpl_rename_idx is .Some(ri) { ri == i } else { false }
                     let row_st = if is_act { st_item_row_active } else { st_item_row }
                     let ic = template_icon_name(t.name)
                     let ic_col = template_icon_color(t.name, p)
-                    v.row("tpl-$i", ui.Box { w: .Fill, gap: 8.0, align: .Center, style: row_st }) { mut v =>
+                    v.row("tpl-$i", ui.Box { w: .Fill, justify: .SpaceBetween, align: .Center, style: row_st }) { mut v =>
                         v.on_click(Msg.ApplyTemplate { idx: i })
-                        v.system_symbol("tpl-ic-$i", ic, 14.0, 13.0, 1u8, .Color { color: ic_col })
-                        v.text("tpl-tx-$i", t.name, st_item_txt)
+                        v.on_input { move ev =>
+                            match ev.kind {
+                                .Down { button: .Right, .. } => .Send(Msg.ToggleTemplateMenu { idx: i })
+                                _ => .Pass
+                            }
+                        }
+                        v.row("tpl-l-$i", ui.Box { w: .Hug, gap: 8.0, align: .Center }) { mut v =>
+                            v.system_symbol("tpl-ic-$i", ic, 14.0, 13.0, 1u8, .Color { color: ic_col })
+                            v.text("tpl-tx-$i", t.name, st_item_txt)
+                        }
+                        draw_icon_btn("tpl-m-$i", "ellipsis", p.muted_fg, "", st_dots, st_count_txt, Msg.ToggleTemplateMenu { idx: i }, mut v)
+                    }
+                    if is_open {
+                        v.col("tpl-act-$i", ui.Box { w: .Fill, gap: 5.0, style: st_sub_card }) { mut v =>
+                            if is_ren {
+                                v.row("tpl-ren-r-$i", ui.Box { gap: 4.0, align: .Center }) { mut v =>
+                                    v.field("tpl-ren-in-$i", "", s.tpl_rename_input, ui.FieldSpec { h: .Fixed { pt: 26.0 }, style: st_field }) { move val =>
+                                        Msg.SetRenameTemplateInput { value: move val }
+                                    }
+                                    v.on_key(ui.KeyIn.Enter, ui.Mods {}, Msg.CommitRenameTemplate)
+                                    v.button_styled("tpl-ren-ok-$i", "Save", st_mini_btn, Msg.CommitRenameTemplate)
+                                }
+                            } else {
+                                v.row("tpl-act-r-$i", ui.Box { w: .Fill, justify: .SpaceBetween, align: .Center }) { mut v =>
+                                    v.row("tpl-act-l-$i", ui.Box { w: .Hug, gap: 4.0, align: .Center }) { mut v =>
+                                        draw_icon_btn("tpl-upd-$i", "arrow.triangle.2.circlepath", p.tint_blue, "Update", st_mini_btn, st_mini_txt, Msg.UpdateTemplate { idx: i }, mut v)
+                                        draw_icon_btn("tpl-rn-$i", "pencil", p.muted_fg, "Rename", st_mini_btn, st_mini_txt, Msg.StartRenameTemplate { idx: i }, mut v)
+                                    }
+                                    draw_icon_btn("tpl-del-$i", "trash", p.badge_excl_fg, "", st_mini_del, st_mini_del_txt, Msg.DeleteTemplate { idx: i }, mut v)
+                                }
+                            }
+                        }
                     }
                 }
                 if s.show_save_template {
                     v.row("tpl-save-row", ui.Box { gap: 6.0, align: .Center, pad: ui.Insets.xy(4.0, 6.0) }) { mut v =>
-                        v.field("tpl-name", "Template name", s.save_template_name, ui.FieldSpec { h: .Fixed { pt: 28.0 }, style: st_field }) { move val =>
+                        v.field("tpl-name", "Name", s.save_template_name, ui.FieldSpec { h: .Fixed { pt: 28.0 }, style: st_field }) { move val =>
                             Msg.SetSaveTemplateName { value: move val }
                         }
+                        v.on_key(ui.KeyIn.Enter, ui.Mods {}, Msg.SaveCurrentAsTemplate)
                         v.button_styled("tpl-save-btn", "Save", st_btn, Msg.SaveCurrentAsTemplate)
                     }
                 }
@@ -1355,6 +1601,42 @@ priv fn draw_sidebar(s: AppState, p: Palette, mut v: ui.View<Msg>) {
 
             // Tag Classes
             v.col("tc-sec", ui.Box { gap: 2.0 }) { mut v =>
+                let st_tc_card = v.style(ui.Style {
+                    bg: .Some(p.bg)
+                    border: .Some(p.border)
+                    border_w: 1.0
+                    radius: 7.0
+                    pad: ui.Insets.all(6.0)
+                    animate: true
+                    fade_enter: true
+                    fade_exit: true
+                    group_opacity: true
+                    transition: tr_overlay()
+                })
+                let st_tc_btn = v.style(ui.Style {
+                    bg: .Some(p.surface_subtle)
+                    hover_bg: .Some(p.sidebar_active)
+                    radius: 5.0
+                    pad: ui.Insets.xy(7.0, 3.5)
+                    animate: true
+                    transition: tr_micro()
+                })
+                let st_tc_del = v.style(ui.Style {
+                    bg: .Some(p.badge_excl_bg)
+                    hover_bg: .Some(p.badge_excl_bg)
+                    radius: 5.0
+                    pad: ui.Insets.xy(6.0, 3.5)
+                    animate: true
+                    transition: tr_micro()
+                })
+                let st_tc_txt = v.style(ui.Style { color: .Some(p.fg), font: font_section() })
+                let st_tc_del_txt = v.style(ui.Style { color: .Some(p.badge_excl_fg), font: font_section() })
+                let st_tc_dots = v.style(ui.Style {
+                    bg: .Some(ui.Color.clear())
+                    hover_bg: .Some(p.sidebar_active)
+                    radius: 4.0
+                    pad: ui.Insets.xy(4.0, 2.0)
+                })
                 v.row("tc-hdr-row", ui.Box { justify: .SpaceBetween, align: .Center }) { mut v =>
                     v.text("tc-hdr", "Tag Classes", st_sec)
                     v.button_styled("tc-add-tog", if s.show_new_tag_class { "Done" } else { "+ New" }, st_ghost, Msg.ToggleNewTagClassDrawer)
@@ -1363,20 +1645,48 @@ priv fn draw_sidebar(s: AppState, p: Palette, mut v: ui.View<Msg>) {
                     let tc = s.store.tag_classes[i]
                     let n = tc.tags.len()
                     let tcol = tag_class_color(tc.name, i, p)
-                    v.row("tc-$i", ui.Box { w: .Fill, justify: .SpaceBetween, align: .Center, style: st_item_row }) { mut v =>
+                    let is_editing = if s.tc_edit_idx is .Some(ei) { ei == i } else { false }
+                    v.row("tc-$i", ui.Box { w: .Fill, justify: .SpaceBetween, align: .Center, style: if is_editing { st_item_row_active } else { st_item_row } }) { mut v =>
                         v.on_click(Msg.ApplyTagClass { idx: i })
+                        v.on_input { move ev =>
+                            match ev.kind {
+                                .Down { button: .Right, .. } => .Send(Msg.ToggleTagClassMenu { idx: i })
+                                _ => .Pass
+                            }
+                        }
                         v.row("tc-l-$i", ui.Box { w: .Hug, gap: 8.0, align: .Center }) { mut v =>
                             v.system_symbol("tc-ic-$i", "tag.fill", 13.0, 11.5, 1u8, .Color { color: tcol })
                             v.text("tc-tx-$i", tc.name, st_item_txt)
                         }
-                        v.text("tc-n-$i", "$n", st_count_txt)
+                        v.row("tc-r-$i", ui.Box { w: .Hug, gap: 4.0, align: .Center }) { mut v =>
+                            v.text("tc-n-$i", "$n", st_count_txt)
+                            draw_icon_btn("tc-m-$i", "ellipsis", p.muted_fg, "", st_tc_dots, st_count_txt, Msg.ToggleTagClassMenu { idx: i }, mut v)
+                        }
+                    }
+                    if is_editing {
+                        v.col("tc-ed-$i", ui.Box { w: .Fill, gap: 5.0, style: st_tc_card }) { mut v =>
+                            v.field("tc-edn-$i", "Name", s.tc_edit_name, ui.FieldSpec { h: .Fixed { pt: 26.0 }, style: st_field }) { move val =>
+                                Msg.SetEditTagClassName { value: move val }
+                            }
+                            v.field("tc-edt-$i", "Tags (a, b)", s.tc_edit_tags, ui.FieldSpec { h: .Fixed { pt: 26.0 }, style: st_field }) { move val =>
+                                Msg.SetEditTagClassTags { value: move val }
+                            }
+                            v.on_key(ui.KeyIn.Enter, ui.Mods {}, Msg.CommitEditTagClass)
+                            v.row("tc-ed-act-$i", ui.Box { w: .Fill, justify: .SpaceBetween, align: .Center }) { mut v =>
+                                draw_icon_btn("tc-eds-$i", "checkmark", p.tint_blue, "Save", st_tc_btn, st_tc_txt, Msg.CommitEditTagClass, mut v)
+                                draw_icon_btn("tc-edd-$i", "trash", p.badge_excl_fg, "", st_tc_del, st_tc_del_txt, Msg.DeleteTagClass { idx: i }, mut v)
+                            }
+                        }
                     }
                 }
                 if !s.active_tags.is_empty() {
                     v.row("atags-hdr-row", ui.Box { justify: .SpaceBetween, align: .Center, pad: ui.Insets.xy(0.0, 4.0) }) { mut v =>
                         v.text("atags-hdr", "Active tags", st_sec)
-                        let mode_lbl = if s.tags_match_all { "All" } else { "Any" }
-                        v.button_styled("tc-mode", mode_lbl, st_pill_off, Msg.ToggleTagsMatchAll)
+                        v.row("atags-ctrls", ui.Box { w: .Hug, gap: 4.0, align: .Center }) { mut v =>
+                            let mode_lbl = if s.tags_match_all { "All" } else { "Any" }
+                            v.button_styled("tc-mode", mode_lbl, st_pill_off, Msg.ToggleTagsMatchAll)
+                            v.button_styled("tc-clr", "×", st_ghost, Msg.ClearActiveTags)
+                        }
                     }
                     v.row("active-tags-row", ui.Box { gap: 4.0, pad: ui.Insets.xy(4.0, 0.0) }) { mut v =>
                         for j in 0..s.active_tags.len() {
@@ -1725,7 +2035,7 @@ priv fn draw_quick_search_bar(s: AppState, p: Palette, mut v: ui.View<Msg>) {
             v.system_symbol("quick-ic", "magnifyingglass", 14.0, 13.0, 1u8, .Color { color: p.muted_fg })
             v.field(
                 "quick-input",
-                "Search",
+                "",
                 s.quick_query,
                 ui.FieldSpec { h: .Fixed { pt: 32.0 }, style: st_field },
             ) { move val => Msg.SetQuickQuery { value: move val } }
@@ -2311,11 +2621,20 @@ priv fn draw_results_area(s: AppState, p: Palette, mut v: ui.View<Msg>) {
                     let next_i = ci + 1u64
                     let target_i = if col.kind is .Name { next_i } else { ci }
                     v.col("th-res-$ci", ui.Box { w: .Fixed { pt: 7.0 }, h: .Fixed { pt: 16.0 }, align: .Center, justify: .Center }) { mut v =>
+                        v.on_input { move ev =>
+                            match ev.kind {
+                                .Move => .Send(Msg.SetCursor { cursor: .ResizeEW })
+                                .Leave => .Send(Msg.SetCursor { cursor: .Default })
+                                .Cancel => .Send(Msg.SetCursor { cursor: .Default })
+                                _ => .Pass
+                            }
+                        }
                         v.on_drag { ev =>
                             match ev.kind {
                                 .Start => .Some(Msg.ResizeColumn { idx: target_i, dx: 0.0, start: true })
                                 .Move => .Some(Msg.ResizeColumn { idx: target_i, dx: if col.kind is .Name { -ev.dx } else { ev.dx }, start: false })
-                                _ => .None
+                                .End => .Some(Msg.SetCursor { cursor: .Default })
+                                .Cancel => .Some(Msg.SetCursor { cursor: .Default })
                             }
                         }
                         v.rect("th-div-$ci", ui.Box { w: .Fixed { pt: 1.0 }, h: .Fixed { pt: 14.0 }, style: st_th_div })
@@ -2340,6 +2659,12 @@ priv fn draw_results_area(s: AppState, p: Palette, mut v: ui.View<Msg>) {
             if s.filters_on_left {
                 v.row("res-$i", ui.Box { gap: 10.0, align: .Center, style: row_st }) { mut v =>
                     v.on_click(Msg.SelectResult { idx: i })
+                    v.on_input { move ev =>
+                        match ev.kind {
+                            .Down { button: .Right, .. } => .Send(Msg.ToggleRowMenu { idx: i })
+                            _ => .Pass
+                        }
+                    }
                     draw_file_icon("ric-$i", item.path, 18.0, mut v)
                     v.col("rc1-$i", ui.Box { w: .Fill, gap: 2.0 }) { mut v =>
                         v.text("rn-$i", item.name, st_name)
@@ -2351,6 +2676,12 @@ priv fn draw_results_area(s: AppState, p: Palette, mut v: ui.View<Msg>) {
             } else {
                 v.row("res-$i", ui.Box { gap: 11.0, align: .Center, style: row_st }) { mut v =>
                     v.on_click(Msg.SelectResult { idx: i })
+                    v.on_input { move ev =>
+                        match ev.kind {
+                            .Down { button: .Right, .. } => .Send(Msg.ToggleRowMenu { idx: i })
+                            _ => .Pass
+                        }
+                    }
                     for ci in 0..s.columns.len() {
                         draw_result_cell(item, s.columns[ci], s.home_dir, p, "rc-$i-$ci", mut v)
                     }
@@ -2382,12 +2713,15 @@ priv fn draw_results_area(s: AppState, p: Palette, mut v: ui.View<Msg>) {
     }
 }
 
-priv fn draw_fact_row(key: str, label: str, val: str, p: Palette, mut v: ui.View<Msg>) {
+priv fn draw_fact_row(key: str, symbol: str, label: str, val: str, p: Palette, mut v: ui.View<Msg>) {
     if val.is_empty() { return }
     let st_k = v.style(ui.Style { color: .Some(p.muted_fg), font: font_small() })
     let st_v = v.style(ui.Style { color: .Some(p.fg), font: font_small_medium() })
-    v.row(key, ui.Box { justify: .SpaceBetween, align: .Center, pad: ui.Insets.xy(0.0, 2.0) }) { mut v =>
-        v.text("$key-k", label, st_k)
+    v.row(key, ui.Box { justify: .SpaceBetween, align: .Center, pad: ui.Insets.xy(0.0, 2.5) }) { mut v =>
+        v.row("$key-l", ui.Box { w: .Hug, gap: 6.0, align: .Center }) { mut v =>
+            v.system_symbol("$key-ic", symbol, 12.0, 11.0, 0u8, .Color { color: p.muted_fg })
+            v.text("$key-k", label, st_k)
+        }
         v.text("$key-v", val, st_v)
     }
 }
@@ -2444,19 +2778,33 @@ priv fn draw_preview_pane(s: AppState, p: Palette, mut v: ui.View<Msg>) {
 
             v.col("pv-body", ui.Box { w: .Fill, h: .Fill, gap: 10.0, style: st_pv_body }) { mut v =>
                 v.text("pv-path", short_path, st_path)
-                v.row("pv-actions", ui.Box { gap: 6.0, align: .Center }) { mut v =>
-                    draw_icon_btn("pv-open", "arrow.up.right.square", p.primary_fg, "Open", st_pv_prim, st_prim_txt, Msg.OpenSelectedFile, mut v)
-                    draw_icon_btn("pv-reveal", "folder", p.tint_blue, "Reveal", st_pv_btn, st_btn_txt, Msg.RevealSelectedFile, mut v)
-                    draw_icon_btn(
-                        "pv-copy",
-                        if s.copied_notice { "checkmark" } else { "link" },
-                        if s.copied_notice { p.tint_green } else { p.muted_fg },
-                        if s.copied_notice { "Copied" } else { "Copy path" },
-                        st_pv_btn,
-                        st_btn_txt,
-                        Msg.CopySelectedPath,
-                        mut v,
-                    )
+                let st_pv_del = v.style(ui.Style {
+                    bg: .Some(p.badge_excl_bg)
+                    hover_bg: .Some(p.badge_excl_bg)
+                    radius: 6.0
+                    pad: ui.Insets.xy(7.0, 5.0)
+                    animate: true
+                    transition: tr_micro()
+                })
+                v.row("pv-actions", ui.Box { w: .Fill, justify: .SpaceBetween, align: .Center }) { mut v =>
+                    v.row("pv-act-l", ui.Box { w: .Hug, gap: 5.0, align: .Center }) { mut v =>
+                        draw_icon_btn("pv-open", "arrow.up.right.square", p.primary_fg, "Open", st_pv_prim, st_prim_txt, Msg.OpenSelectedFile, mut v)
+                        draw_icon_btn("pv-reveal", "folder", p.tint_blue, "Reveal", st_pv_btn, st_btn_txt, Msg.RevealSelectedFile, mut v)
+                        draw_icon_btn(
+                            "pv-copy",
+                            if s.copied_notice { "checkmark" } else { "link" },
+                            if s.copied_notice { p.tint_green } else { p.muted_fg },
+                            if s.copied_notice { "Copied" } else { "Copy" },
+                            st_pv_btn,
+                            st_btn_txt,
+                            Msg.CopySelectedPath,
+                            mut v,
+                        )
+                    }
+                    v.row("pv-act-r", ui.Box { w: .Hug, gap: 5.0, align: .Center }) { mut v =>
+                        draw_icon_btn("pv-sdir", "folder.badge.plus", p.tint_blue, "", st_pv_btn, st_btn_txt, Msg.SearchInRowFolder { idx: i }, mut v)
+                        draw_icon_btn("pv-trash", "trash", p.badge_excl_fg, "", st_pv_del, st_btn_txt, Msg.TrashRowFile { idx: i }, mut v)
+                    }
                 }
 
                 draw_hline(p, "pv-sep-1", mut v)
@@ -2523,26 +2871,36 @@ priv fn draw_preview_pane(s: AppState, p: Palette, mut v: ui.View<Msg>) {
                                     v.text("stat-dm-k", "Dimensions", st_stat_k)
                                     v.text("stat-dm-v", pv.meta.dims, st_stat_v)
                                 }
+                            } else if pv.line_count > 0u64 {
+                                v.col("stat-ln", ui.Box { w: .Fill, gap: 1.0, style: st_stat_card }) { mut v =>
+                                    v.text("stat-ln-k", "Lines", st_stat_k)
+                                    v.text("stat-ln-v", "${pv.line_count}", st_stat_v)
+                                }
                             }
                             if !pv.meta.duration.is_empty() {
                                 v.col("stat-dur", ui.Box { w: .Fill, gap: 1.0, style: st_stat_card }) { mut v =>
                                     v.text("stat-dur-k", "Duration", st_stat_k)
                                     v.text("stat-dur-v", pv.meta.duration, st_stat_v)
                                 }
+                            } else if pv.word_count > 0u64 {
+                                v.col("stat-wd", ui.Box { w: .Fill, gap: 1.0, style: st_stat_card }) { mut v =>
+                                    v.text("stat-wd-k", "Words", st_stat_k)
+                                    v.text("stat-wd-v", "${pv.word_count}", st_stat_v)
+                                }
                             }
                         }
                     }
 
-                    // Attio record-facts metadata grid
-                    v.col("pv-facts", ui.Box { gap: 3.0 }) { mut v =>
+                    // Attio record-facts metadata grid with icons
+                    v.col("pv-facts", ui.Box { gap: 2.0 }) { mut v =>
                         let kind_val = if !pv.meta.kind.is_empty() { pv.meta.kind.clone() } else if !item.ext.is_empty() { item.ext.clone() } else { "File" }
-                        draw_fact_row("pf-kind", "Kind", kind_val, p, mut v)
-                        draw_fact_row("pf-mod", "Modified", pv.meta.modified, p, mut v)
-                        draw_fact_row("pf-cre", "Created", pv.meta.created, p, mut v)
-                        draw_fact_row("pf-open", "Last opened", pv.meta.last_opened, p, mut v)
-                        draw_fact_row("pf-auth", "Authors", pv.meta.authors, p, mut v)
+                        draw_fact_row("pf-kind", "doc", "Kind", kind_val, p, mut v)
+                        draw_fact_row("pf-mod", "clock", "Modified", pv.meta.modified, p, mut v)
+                        draw_fact_row("pf-cre", "calendar", "Created", pv.meta.created, p, mut v)
+                        draw_fact_row("pf-open", "eye", "Last opened", pv.meta.last_opened, p, mut v)
+                        draw_fact_row("pf-auth", "person", "Authors", pv.meta.authors, p, mut v)
                         if !pv.meta.where_from.is_empty() {
-                            draw_fact_row("pf-wf", "Source", pv.meta.where_from, p, mut v)
+                            draw_fact_row("pf-wf", "globe", "Source", pv.meta.where_from, p, mut v)
                         }
                         if !pv.meta.tags.is_empty() {
                             v.row("pf-tags", ui.Box { gap: 4.0, align: .Center, pad: ui.Insets.xy(0.0, 4.0) }) { mut v =>
@@ -2558,25 +2916,47 @@ priv fn draw_preview_pane(s: AppState, p: Palette, mut v: ui.View<Msg>) {
                     if !pv.meta.is_dir && (!s.preview_visual_tab || !has_thumb) && (pv.loading || !pv.lines.is_empty()) {
                         draw_hline(p, "pv-sep-2", mut v)
 
-                        // Content preview header + scrollable text lines
+                        // Content preview header + Copy text button
+                        let st_copy_txt = v.style(ui.Style { color: .Some(p.muted_fg), font: font_section() })
+                        let st_lno = v.style(ui.Style { color: .Some(p.muted_fg), font: font_mono() })
                         v.row("pv-meta", ui.Box { justify: .SpaceBetween, align: .Center }) { mut v =>
-                            v.text("pv-src", if pv.loading { "Extracting text..." } else { pv.source.clone() }, st_sec)
-                            if pv.match_count > 0u64 {
-                                let m_unit = if pv.match_count == 1u64 { "match" } else { "matches" }
-                                v.row("pv-hits-pill", ui.Box { w: .Hug, style: st_hit }) { mut v =>
-                                    v.text("pv-hits", "${pv.match_count} $m_unit", st_hit_txt)
+                            v.row("pv-meta-l", ui.Box { w: .Hug, gap: 8.0, align: .Center }) { mut v =>
+                                let hdr_lbl = if pv.loading { "Reading..." } else if pv.match_count > 0u64 { "Matches" } else { "Contents" }
+                                v.text("pv-src", hdr_lbl, st_sec)
+                                if pv.match_count > 0u64 {
+                                    let m_unit = if pv.match_count == 1u64 { "match" } else { "matches" }
+                                    v.row("pv-hits-pill", ui.Box { w: .Hug, style: st_hit }) { mut v =>
+                                        v.text("pv-hits", "${pv.match_count} $m_unit", st_hit_txt)
+                                    }
                                 }
                             }
+                            if !pv.lines.is_empty() {
+                                draw_icon_btn(
+                                    "pv-cpy-tx",
+                                    if s.copied_text_notice { "checkmark" } else { "doc.on.doc" },
+                                    if s.copied_text_notice { p.tint_green } else { p.muted_fg },
+                                    if s.copied_text_notice { "Copied" } else { "Copy" },
+                                    st_ghost,
+                                    st_copy_txt,
+                                    Msg.CopyPreviewText,
+                                    mut v,
+                                )
+                            }
                         }
-                        if pv.lines.is_empty() {
-                            v.text("pv-empty", pv.status, st_sec)
-                        } else {
-                            let st_pv_scroll = v.style(ui.Style { scroll_fade_top: 12u8 })
-                            v.scroll("pv-lines", ui.Box { w: .Fill, h: .Fill, gap: 2.0, style: st_pv_scroll }) { mut v =>
+                        if !pv.lines.is_empty() {
+                            let st_pv_scroll = v.style(ui.Style { scroll_fade_top: 12u8, overscroll: .Stretch })
+                            v.scroll("pv-lines", ui.Box { w: .Fill, h: .Fill, gap: 3.0, style: st_pv_scroll }) { mut v =>
                                 for li in 0..pv.lines.len() {
                                     let sn = pv.lines[li]
                                     let st = if sn.matched { st_line_hit } else { st_line }
-                                    v.text("pvl-$li", "${sn.line_no}  ${sn.text}", st)
+                                    v.row("pvl-$li", ui.Box { w: .Fill, gap: 8.0, align: .Start, style: st }) { mut v =>
+                                        v.col("pvln-$li", ui.Box { w: .Fixed { pt: 32.0 } }) { mut v =>
+                                            v.text("pvlnt-$li", "${sn.line_no}", st_lno)
+                                        }
+                                        v.col("pvlt-$li", ui.Box { w: .Fill }) { mut v =>
+                                            v.text("pvltt-$li", sn.text, v.style(ui.Style { color: .Some(if sn.matched { p.highlight_fg } else { p.fg }), font: font_mono() }))
+                                        }
+                                    }
                                 }
                             }
                         }

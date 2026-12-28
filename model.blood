@@ -365,4 +365,6 @@ pub struct FilePreview {
     pub meta: FileMeta = FileMeta {}
     pub lines: Vec<PreviewSnippet> = []
     pub match_count: u64 = 0u64
+    pub line_count: u64 = 0u64
+    pub word_count: u64 = 0u64
 }

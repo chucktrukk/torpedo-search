@@ -537,6 +537,7 @@ pub fn build_preview_snippets(text: str, highlight_terms: Vec<str>, max_lines: u
             for k in start..end {
                 if !shown.contains(k) {
                     shown.push(k)
+                    if raw_lines[k].trim().is_empty() { continue }
                     let clipped = clip_line(raw_lines[k], 140u64)
                     out.push(PreviewSnippet {
                         line_no: k + 1u64
@@ -550,14 +551,15 @@ pub fn build_preview_snippets(text: str, highlight_terms: Vec<str>, max_lines: u
         return (move out, match_count)
     }
 
-    let limit = if raw_lines.len() < max_lines { raw_lines.len() } else { max_lines }
-    for idx in 0..limit {
+    for idx in 0..raw_lines.len() {
+        if raw_lines[idx].trim().is_empty() { continue }
         let clipped = clip_line(raw_lines[idx], 140u64)
         out.push(PreviewSnippet {
             line_no: idx + 1u64
             text: move clipped
             matched: false
         })
+        if out.len() >= max_lines { break }
     }
     (move out, 0u64)
 }
@@ -567,6 +569,22 @@ priv fn clip_line(s: str, max_bytes: u64) -> str {
     let cut = s.floor_char_boundary(max_bytes)
     let prefix = s[0..cut].clone()
     "$prefix..."
+}
+
+priv fn count_words_fast(text: str) -> u64 {
+    let words: u64 = 0u64
+    let in_word = false
+    for i in 0..text.len() {
+        let b = text.byte(i)
+        let ws = b == 32u8 || b == 9u8 || b == 10u8 || b == 13u8
+        if ws {
+            in_word = false
+        } else if !in_word {
+            in_word = true
+            words += 1u64
+        }
+    }
+    words
 }
 
 // Starts instant metadata + fast plain-text preview, OR kicks off async background mdimport for binaries/PDFs.
@@ -596,16 +614,20 @@ pub fn begin_file_preview(
     if is_plain_text_ext(ext) {
         let text = std.sys.Fs.read_text(path) catch { _ => "" }
         if !text.is_empty() {
+            let lc = text.lines().len()
+            let wc = count_words_fast(text)
             let (snippets, hits) = build_preview_snippets(text, highlight_terms, 48u64)
             return (
                 FilePreview {
                     path: path.clone()
                     status: "Ready"
-                    source: "Direct text"
+                    source: "Contents"
                     loading: false
                     meta: move meta
                     lines: move snippets
                     match_count: hits
+                    line_count: lc
+                    word_count: wc
                 },
                 0u64,
             )
@@ -618,7 +640,7 @@ pub fn begin_file_preview(
         FilePreview {
             path: path.clone()
             status: "Extracting text..."
-            source: "Spotlight importer"
+            source: "Contents"
             loading: true
             meta: move meta
             lines: []
