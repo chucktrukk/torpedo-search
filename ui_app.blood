@@ -49,6 +49,8 @@ pub enum Msg {
     SetNewTagClassTags { value: str }
     SaveNewTagClass
     // Results & preview
+    PollSearch
+    ExtractPreviewText
     SelectResult { idx: u64 }
     ClosePreview
     OpenSelectedFile
@@ -92,6 +94,9 @@ pub struct AppState {
     pub status_notice: str = ""
 
     pub has_searched: bool = false
+    pub searching: bool = false
+    pub search_gen: u64 = 0u64
+    pub search_rev: u64 = 0u64
     pub error_message: str = ""
     pub compiled_query: str = ""
     pub parsed_tokens: Vec<ParsedToken> = []
@@ -544,6 +549,8 @@ pub fn reduce_pure(mut s: AppState, move msg: Msg) -> u8 {
             s.status_notice = "Saved tag class"
             2u8
         }
+        .PollSearch => 6u8
+        .ExtractPreviewText => 7u8
         .SelectResult { idx } => {
             if idx < s.results.len() {
                 s.selected_idx = .Some(idx)
@@ -561,7 +568,7 @@ pub fn reduce_pure(mut s: AppState, move msg: Msg) -> u8 {
     }
 }
 
-pub fn handle_event(mut s: AppState, move msg: Msg) needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+pub fn handle_event(mut s: AppState, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { MdBridge, std.sys.Env, std.sys.Fs, std.sys.Process } {
     let effect = reduce_pure(mut s, move msg)
     if effect == 1u8 {
         s.has_searched = true
@@ -569,35 +576,60 @@ pub fn handle_event(mut s: AppState, move msg: Msg) needs { std.sys.Env, std.sys
         s.selected_idx = .None
         s.preview = .None
         if s.compiled_query.is_empty() {
+            MdBridge.stop()
+            s.searching = false
+            s.search_gen = 0u64
             s.results = []
             return
         }
-        let res = run_spotlight_search(
-            s.compiled_query,
+        s.searching = true
+        s.search_rev = 0u64
+        s.search_gen = start_spotlight_async(s.compiled_query, s.search_scopes, s.home_dir, 400u64)
+        cmds.after(std.time.millis(25i64), Msg.PollSearch)
+    } else if effect == 6u8 {
+        if !s.searching || s.search_gen == 0u64 { return }
+        let po = poll_spotlight_async(
+            s.search_gen,
+            mut s.search_rev,
             s.search_scopes,
             s.exclude_paths,
+            s.home_dir,
             s.post_filter,
             250u64,
         ) catch {
             regex.Refused { .. } => {
                 s.error_message = "Invalid regular expression in filter"
-                return
-            }
-            std.sys.IoError { .. } => {
-                s.error_message = "Spotlight search failed"
+                s.searching = false
+                MdBridge.stop()
                 return
             }
         }
-        s.results = move res
-        if !s.results.is_empty() {
-            s.selected_idx = .Some(0u64)
-            s.preview = .Some(extract_file_preview(s.results[0].path, s.highlight_terms))
+        if po.failed {
+            s.error_message = "Spotlight query syntax error"
+            s.searching = false
+            return
+        }
+        if po.changed {
+            s.results = move po.results
+            if s.selected_idx is .None && !s.results.is_empty() {
+                s.selected_idx = .Some(0u64)
+                s.preview = .Some(extract_file_preview_fast(s.results[0].path, s.highlight_terms))
+            }
+        }
+        if po.done {
+            s.searching = false
+        } else {
+            cmds.after(std.time.millis(40i64), Msg.PollSearch)
         }
     } else if effect == 2u8 {
         let _ = save_store(s.store)
     } else if effect == 3u8 {
         if s.selected_idx is .Some(i) && i < s.results.len() {
-            s.preview = .Some(extract_file_preview(s.results[i].path, s.highlight_terms))
+            s.preview = .Some(extract_file_preview_fast(s.results[i].path, s.highlight_terms))
+        }
+    } else if effect == 7u8 {
+        if s.selected_idx is .Some(i) && i < s.results.len() {
+            s.preview = .Some(extract_file_preview_mdimport(s.results[i].path, s.highlight_terms))
         }
     } else if effect == 4u8 {
         if s.selected_idx is .Some(i) && i < s.results.len() {
@@ -759,7 +791,11 @@ priv fn draw_header(s: AppState, p: Palette, mut v: ui.View<Msg>) {
     v.row("header", ui.Box { justify: .SpaceBetween, align: .Center, style: st_hdr }) { mut v =>
         v.row("hdr-left", ui.Box { w: .Hug, gap: 10.0, align: .Center }) { mut v =>
             v.text("hdr-title", s.active_title, st_title)
-            if s.has_searched {
+            if s.searching {
+                v.row("hdr-busy-pill", ui.Box { w: .Hug, style: st_count }) { mut v =>
+                    v.text("hdr-busy", "Searching...", v.style(ui.Style { color: .Some(p.link), font: font_section() }))
+                }
+            } else if s.has_searched {
                 let n = s.results.len()
                 let unit = if n == 1u64 { "file" } else { "files" }
                 v.row("hdr-count-pill", ui.Box { w: .Hug, style: st_count }) { mut v =>
@@ -1101,7 +1137,12 @@ priv fn draw_preview_pane(s: AppState, p: Palette, mut v: ui.View<Msg>) {
                         }
                     }
                     if pv.lines.is_empty() {
-                        v.text("pv-empty", pv.status, st_sec)
+                        v.col("pv-empty-box", ui.Box { gap: 8.0 }) { mut v =>
+                            v.text("pv-empty", pv.status, st_sec)
+                            if pv.source == "Metadata only" {
+                                v.button_styled("pv-extract", "Extract text", st_btn, Msg.ExtractPreviewText)
+                            }
+                        }
                     } else {
                         v.scroll("pv-lines", ui.Box { w: .Fill, h: .Fill, gap: 2.0 }) { mut v =>
                             for li in 0..pv.lines.len() {

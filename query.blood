@@ -48,6 +48,12 @@ priv fn compile_single_attr(attr: str, field: CriterionField, op: RelOp, raw_val
     }
 
     let esc = escape_md_string(val)
+    if val == "*" {
+        return match op {
+            .IsNot => "$attr != \"*\""
+            _ => "$attr == \"*\""
+        }
+    }
     match op {
         .Contains => "$attr == \"*$esc*\"cd"
         .Is => "$attr == \"$esc\"cd"

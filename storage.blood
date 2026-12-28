@@ -14,12 +14,12 @@ pub fn default_templates() -> Vec<SearchTemplate> {
         },
         SearchTemplate {
             name: "PDF Documents"
-            quick_query: "kind:pdf"
+            quick_query: ""
             root_group: CriteriaGroup {
                 id: 1u64
                 bool_op: .All
                 rules: [
-                    CriterionRule { id: 2u64, field: .Kind, op: .Is, value: "pdf" }
+                    CriterionRule { id: 2u64, field: .Extension, op: .Is, value: "pdf" }
                 ]
                 subgroups: []
             }
@@ -46,10 +46,17 @@ pub fn default_templates() -> Vec<SearchTemplate> {
         SearchTemplate {
             name: "Tagged Files"
             quick_query: ""
-            root_group: CriteriaGroup { id: 1u64, bool_op: .All, rules: [], subgroups: [] }
+            root_group: CriteriaGroup {
+                id: 1u64
+                bool_op: .All
+                rules: [
+                    CriterionRule { id: 2u64, field: .Tag, op: .Is, value: "*" }
+                ]
+                subgroups: []
+            }
             search_scopes: ["~"]
             exclude_paths: ["~/Library"]
-            active_tags: ["Work"]
+            active_tags: []
         },
         SearchTemplate {
             name: "Large Media"

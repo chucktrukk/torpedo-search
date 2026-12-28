@@ -1,7 +1,13 @@
 namespace torpedo_search;
 
-// macOS Spotlight execution (mdfind), file metadata enrichment (stat / mdls),
-// and text content preview extraction (plain text fast path + mdimport -t -d3 fallback).
+// Native macOS CoreServices MDQuery async engine via C FFI (c/mdquery_bridge.c)
+// plus instant plain-text preview extraction and optional mdimport fallback.
+
+pub extern service MdBridge {
+    fn start(query: [u8], scopes: [u8], max_count: u64) -> u64 = "ts_mdquery_start"
+    fn poll(gen: u64, @ptr mut rev: [u64], mut out_buf: [u8], mut status: [u8]) -> u64 = "ts_mdquery_poll"
+    fn stop() = "ts_mdquery_stop"
+}
 
 priv fn split_basename_and_dir(path: str) -> (str, str, str) {
     let norm = std.path.normalize(path)
@@ -44,55 +50,112 @@ pub fn format_size(bytes: u64) -> str {
     "$gb GB"
 }
 
-pub fn run_spotlight_search(
-    spotlight_query: str,
-    search_scopes: Vec<str>,
-    exclude_paths: Vec<str>,
-    post_filter: PostFilter,
-    max_results: u64,
-) -> Vec<SearchResult> needs { std.sys.Env, std.sys.Process } fails { std.sys.IoError, regex.Refused } {
-    let q = spotlight_query.trim()
-    if q.is_empty() {
-        return []
-    }
-
-    let home = std.sys.Env.var("HOME") ?? ""
-    let expanded_scopes: Vec<str> = []
-    for s in search_scopes {
+priv fn expand_scopes(scopes: Vec<str>, home: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for s in scopes {
         let t = s.trim()
         if !t.is_empty() {
-            expanded_scopes.push(expand_tilde(t, home))
+            out.push(expand_tilde(t, home))
         }
     }
-    let expanded_excludes: Vec<str> = []
-    for e in exclude_paths {
-        let t = e.trim()
-        if !t.is_empty() {
-            expanded_excludes.push(expand_tilde(t, home))
-        }
+    out
+}
+
+priv fn path_matches_any_scope(candidate: str, scopes: Vec<str>) -> bool {
+    if scopes.is_empty() { return true }
+    let norm_c = std.path.normalize(candidate)
+    for sc in scopes {
+        let norm_s = std.path.normalize(sc)
+        if norm_c == norm_s { return true }
+        let prefix = if norm_s == "/" { "/" } else if norm_s.ends_with("/") { norm_s } else { "$norm_s/" }
+        if norm_c.starts_with(prefix) { return true }
+    }
+    false
+}
+
+// Starts a non-blocking background CoreServices MDQuery. Returns immediately (<0.1ms).
+// Optimization: when the only scope is Home (`~`), pass empty scope to MDQuery so Spotlight
+// uses its O(1) global index (~50ms) instead of walking the entire Home directory tree (~10s),
+// and enforce the Home prefix in memory during poll.
+pub fn start_spotlight_async(
+    spotlight_query: str,
+    search_scopes: Vec<str>,
+    home: str,
+    max_results: u64,
+) -> u64 needs { MdBridge } {
+    let q = spotlight_query.trim()
+    if q.is_empty() {
+        MdBridge.stop()
+        return 0u64
     }
 
-    let cmd = std.sys.command("/usr/bin/mdfind")
-    for sc in expanded_scopes {
-        cmd.args.push("-onlyin")
-        cmd.args.push(sc.clone())
-    }
-    cmd.args.push(q)
-    cmd.stdout = .Capture
-    cmd.stderr = .Capture
-    cmd.timeout_ns = 12_000_000_000u64
-
-    let out = std.sys.Process.run(cmd) catch {
-        std.sys.Nonzero { .. } => return []
-        _ => ?
+    let expanded = expand_scopes(search_scopes, home)
+    let is_home_only = expanded.len() == 1u64 && !home.is_empty() && std.path.normalize(expanded[0]) == std.path.normalize(home)
+    let scope_str = if is_home_only || expanded.is_empty() {
+        ""
+    } else {
+        std.text.join(expanded, "\n")
     }
 
-    let raw_lines = out.stdout.lines()
+    let cap = if max_results == 0u64 { 400u64 } else { max_results }
+    let q_bytes = std.bytes.of_str(q)
+    let s_bytes = std.bytes.of_str(scope_str)
+    MdBridge.start(q_bytes.view_of(), s_bytes.view_of(), cap)
+}
+
+pub struct PollOutcome {
+    pub changed: bool
+    pub done: bool
+    pub failed: bool
+    pub results: Vec<SearchResult>
+}
+
+pub fn poll_spotlight_async(
+    gen: u64,
+    mut last_rev: u64,
+    search_scopes: Vec<str>,
+    exclude_paths: Vec<str>,
+    home: str,
+    post_filter: PostFilter,
+    max_results: u64,
+) -> PollOutcome needs { MdBridge } fails { regex.Refused } {
+    if gen == 0u64 {
+        return PollOutcome { changed: false, done: true, failed: false, results: [] }
+    }
+
+    let rev_arr = Vec.filled<u64>(1u64, last_rev)
+    let out_buf = Vec.filled<u8>(131072u64, 0u8)
+    let status = Vec.filled<u8>(4u64, 0u8)
+
+    let rev_sl = rev_arr.items.slice_mut(0u64, 1u64)
+    let out_sl = out_buf.items.slice_mut(0u64, 131072u64)
+    let st_sl = status.items.slice_mut(0u64, 4u64)
+    let n = MdBridge.poll(gen, mut rev_sl, mut out_sl, mut st_sl)
+    last_rev = rev_arr[0]
+    let done = status[0] != 0u8
+    let failed = status[1] != 0u8
+    let changed = status[2] != 0u8
+
+    if !changed {
+        return PollOutcome { changed: false, done: done, failed: failed, results: [] }
+    }
+
+    let raw_text = if n > 0u64 {
+        let slice = out_buf.slice(0u64, n)
+        std.text.from_utf8(slice) catch { _ => "" }
+    } else {
+        ""
+    }
+
+    let expanded_scopes = expand_scopes(search_scopes, home)
+    let expanded_excludes = expand_scopes(exclude_paths, home)
     let cap = if max_results == 0u64 { 250u64 } else { max_results }
+
     let items: Vec<SearchResult> = []
-    for line in raw_lines {
+    for line in raw_text.lines() {
         let p = line.trim()
         if p.is_empty() { continue }
+        if !path_matches_any_scope(p, expanded_scopes) { continue }
         if is_path_excluded(p, expanded_excludes, expanded_scopes) { continue }
         let (name, parent, ext) = split_basename_and_dir(p)
         items.push(SearchResult {
@@ -105,10 +168,59 @@ pub fn run_spotlight_search(
     }
 
     let filtered = apply_post_filter(items, post_filter)?
-    if filtered.len() > cap {
-        return filtered.slice(0u64, cap)
+    let final_items = if filtered.len() > cap {
+        filtered.slice(0u64, cap)
+    } else {
+        move filtered
     }
-    filtered
+
+    PollOutcome {
+        changed: true
+        done: done
+        failed: failed
+        results: move final_items
+    }
+}
+
+// Synchronous helper for CLI --bench and --shot modes (polls the async MDQuery until done or timeout).
+pub fn run_spotlight_sync_for_cli(
+    spotlight_query: str,
+    search_scopes: Vec<str>,
+    exclude_paths: Vec<str>,
+    home: str,
+    post_filter: PostFilter,
+    max_results: u64,
+    timeout_ms: u64,
+) -> (Vec<SearchResult>, u64, bool) needs { MdBridge, std.sys.Process } fails { regex.Refused } {
+    let t0 = std.perf.now_ns()
+    let gen = start_spotlight_async(spotlight_query, search_scopes, home, max_results * 2u64)
+    if gen == 0u64 {
+        return ([], 0u64, false)
+    }
+    let rev: u64 = 0u64
+    let latest: Vec<SearchResult> = []
+    let failed = false
+
+    loop {
+        let po = poll_spotlight_async(gen, mut rev, search_scopes, exclude_paths, home, post_filter, max_results)?
+        if po.changed {
+            latest = move po.results
+        }
+        if po.failed {
+            failed = true
+            break
+        }
+        let elapsed_ms = (std.perf.now_ns() - t0) / 1_000_000u64
+        if po.done || elapsed_ms >= timeout_ms {
+            break
+        }
+        let sleep_cmd = std.sys.command("/bin/sleep")
+        sleep_cmd.args.push("0.02")
+        let _: Option<std.sys.Output> = try std.sys.Process.run(sleep_cmd)
+    }
+    MdBridge.stop()
+    let total_ms = (std.perf.now_ns() - t0) / 1_000_000u64
+    (move latest, total_ms, failed)
 }
 
 priv fn is_plain_text_ext(ext: str) -> bool {
@@ -170,7 +282,6 @@ pub fn build_preview_snippets(text: str, highlight_terms: Vec<str>, max_lines: u
     }
 
     if !matched_indices.is_empty() {
-        // Show context around matched lines first so hits are immediately visible.
         let shown: Vec<u64> = []
         for m_idx in matched_indices {
             let start = if m_idx > 0u64 { m_idx - 1u64 } else { 0u64 }
@@ -210,13 +321,12 @@ priv fn clip_line(s: str, max_bytes: u64) -> str {
     "$prefix..."
 }
 
-pub fn extract_file_preview(
+// Instant non-blocking preview for UI selection (direct plain text only; never blocks UI thread on mdimport).
+pub fn extract_file_preview_fast(
     path: str,
     highlight_terms: Vec<str>,
-) -> FilePreview needs { std.sys.Fs, std.sys.Process } {
+) -> FilePreview needs { std.sys.Fs } {
     let (_, _, ext) = split_basename_and_dir(path)
-
-    // Fast path: direct read for plain text / code / markdown files
     if is_plain_text_ext(ext) {
         let text = std.sys.Fs.read_text(path) catch { _ => "" }
         if !text.is_empty() {
@@ -230,21 +340,33 @@ pub fn extract_file_preview(
             }
         }
     }
+    FilePreview {
+        path: path.clone()
+        status: "Click Extract text to run Spotlight importer"
+        source: "Metadata only"
+        lines: []
+        match_count: 0u64
+    }
+}
 
-    // Fallback: Spotlight mdimport -t -d3 (same strategy as HoudahSpot's spotlightTextContentOfFile:)
+// On-demand Spotlight mdimport -t -d3 extraction (invoked explicitly by user or CLI).
+pub fn extract_file_preview_mdimport(
+    path: str,
+    highlight_terms: Vec<str>,
+) -> FilePreview needs { std.sys.Process } {
     let cmd = std.sys.command("/usr/bin/mdimport")
     cmd.args.push("-t")
     cmd.args.push("-d3")
     cmd.args.push(path.clone())
     cmd.stdout = .Capture
     cmd.stderr = .Capture
-    cmd.timeout_ns = 4_000_000_000u64
+    cmd.timeout_ns = 3_000_000_000u64
 
     let out = std.sys.Process.run(cmd) catch {
         _ => return FilePreview {
             path: path.clone()
             status: "No text preview available"
-            source: "None"
+            source: "Spotlight importer"
             lines: []
             match_count: 0u64
         }
@@ -255,7 +377,7 @@ pub fn extract_file_preview(
         return FilePreview {
             path: path.clone()
             status: "No extracted text"
-            source: "mdimport"
+            source: "Spotlight importer"
             lines: []
             match_count: 0u64
         }

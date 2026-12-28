@@ -1,0 +1,290 @@
+// Native macOS CoreServices MDQuery async bridge for Torpedo Search.
+// Runs Spotlight MDQuery on a background dispatch queue with streaming batches
+// and instant cancellation, so the Blood Metal UI thread never blocks.
+
+#include <CoreServices/CoreServices.h>
+#include <dispatch/dispatch.h>
+#include <pthread.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <time.h>
+
+typedef struct {
+    pthread_mutex_t mu;
+    uint64_t active_gen;
+    uint64_t data_rev;
+    int done;
+    int failed;
+    char *buf;
+    size_t buf_len;
+    MDQueryRef active_query;
+    dispatch_queue_t queue;
+} SearchHub;
+
+static SearchHub g_hub = {
+    .mu = PTHREAD_MUTEX_INITIALIZER,
+    .active_gen = 0,
+    .data_rev = 0,
+    .done = 1,
+    .failed = 0,
+    .buf = NULL,
+    .buf_len = 0,
+    .active_query = NULL,
+    .queue = NULL,
+};
+
+static void ensure_queue(void) {
+    if (!g_hub.queue) {
+        g_hub.queue = dispatch_queue_create("com.torpedo.mdquery", DISPATCH_QUEUE_SERIAL);
+    }
+}
+
+static void snapshot_query_results(MDQueryRef q, uint64_t gen, int is_done) {
+    if (!q) return;
+    MDQueryDisableUpdates(q);
+    CFIndex count = MDQueryGetResultCount(q);
+    if (count > 500) count = 500;
+
+    size_t cap = (size_t)(count * 128 + 256);
+    char *out = (char *)malloc(cap);
+    size_t len = 0;
+
+    if (out) {
+        for (CFIndex i = 0; i < count; i++) {
+            MDItemRef item = (MDItemRef)MDQueryGetResultAtIndex(q, i);
+            if (!item) continue;
+            CFStringRef path_cf = (CFStringRef)MDItemCopyAttribute(item, kMDItemPath);
+            if (!path_cf) continue;
+            char path_buf[2048];
+            Boolean ok = CFStringGetCString(path_cf, path_buf, sizeof(path_buf), kCFStringEncodingUTF8);
+            CFRelease(path_cf);
+            if (!ok || path_buf[0] == '\0') continue;
+
+            size_t plen = strlen(path_buf);
+            if (len + plen + 2 >= cap) {
+                cap = (cap + plen + 1024) * 2;
+                char *next = (char *)realloc(out, cap);
+                if (!next) break;
+                out = next;
+            }
+            memcpy(out + len, path_buf, plen);
+            len += plen;
+            out[len++] = '\n';
+        }
+        out[len] = '\0';
+    }
+    MDQueryEnableUpdates(q);
+
+    pthread_mutex_lock(&g_hub.mu);
+    if (g_hub.active_gen == gen) {
+        free(g_hub.buf);
+        g_hub.buf = out;
+        g_hub.buf_len = len;
+        g_hub.data_rev++;
+        if (is_done) {
+            g_hub.done = 1;
+        }
+    } else {
+        free(out);
+    }
+    pthread_mutex_unlock(&g_hub.mu);
+}
+
+static void on_mdquery_progress(CFNotificationCenterRef center, void *observer, CFNotificationName name, const void *object, CFDictionaryRef userInfo) {
+    (void)center; (void)name; (void)userInfo;
+    uint64_t gen = (uint64_t)(uintptr_t)observer;
+    MDQueryRef q = (MDQueryRef)object;
+    CFIndex count = MDQueryGetResultCount(q);
+    int reached_cap = (count >= 400) ? 1 : 0;
+    snapshot_query_results(q, gen, reached_cap);
+    if (reached_cap) {
+        MDQueryStop(q);
+    }
+}
+
+static void on_mdquery_finish(CFNotificationCenterRef center, void *observer, CFNotificationName name, const void *object, CFDictionaryRef userInfo) {
+    (void)center; (void)name; (void)userInfo;
+    uint64_t gen = (uint64_t)(uintptr_t)observer;
+    MDQueryRef q = (MDQueryRef)object;
+    snapshot_query_results(q, gen, 1);
+    MDQueryStop(q);
+}
+
+static void stop_active_locked(void) {
+    if (g_hub.active_query) {
+        MDQueryRef old_q = g_hub.active_query;
+        uint64_t old_gen = g_hub.active_gen;
+        g_hub.active_query = NULL;
+        CFNotificationCenterRef nc = CFNotificationCenterGetLocalCenter();
+        CFNotificationCenterRemoveObserver(nc, (void *)(uintptr_t)old_gen, kMDQueryProgressNotification, old_q);
+        CFNotificationCenterRemoveObserver(nc, (void *)(uintptr_t)old_gen, kMDQueryDidFinishNotification, old_q);
+        MDQueryStop(old_q);
+        CFRelease(old_q);
+    }
+}
+
+uint64_t ts_mdquery_start(const uint8_t *query_ptr, size_t query_len, const uint8_t *scopes_ptr, size_t scopes_len, uint64_t max_count) {
+    ensure_queue();
+
+    char *qcopy = (char *)malloc(query_len + 1);
+    if (!qcopy) return 0;
+    memcpy(qcopy, query_ptr, query_len);
+    qcopy[query_len] = '\0';
+
+    char *scopy = NULL;
+    if (scopes_ptr && scopes_len > 0) {
+        scopy = (char *)malloc(scopes_len + 1);
+        if (scopy) {
+            memcpy(scopy, scopes_ptr, scopes_len);
+            scopy[scopes_len] = '\0';
+        }
+    }
+
+    pthread_mutex_lock(&g_hub.mu);
+    stop_active_locked();
+    uint64_t gen = ++g_hub.active_gen;
+    g_hub.done = 0;
+    g_hub.failed = 0;
+    free(g_hub.buf);
+    g_hub.buf = NULL;
+    g_hub.buf_len = 0;
+    g_hub.data_rev++;
+    pthread_mutex_unlock(&g_hub.mu);
+
+    dispatch_async(g_hub.queue, ^{
+        pthread_mutex_lock(&g_hub.mu);
+        if (g_hub.active_gen != gen) {
+            pthread_mutex_unlock(&g_hub.mu);
+            free(qcopy);
+            free(scopy);
+            return;
+        }
+        pthread_mutex_unlock(&g_hub.mu);
+
+        CFStringRef qs = CFStringCreateWithCString(kCFAllocatorDefault, qcopy, kCFStringEncodingUTF8);
+        free(qcopy);
+        if (!qs) {
+            free(scopy);
+            pthread_mutex_lock(&g_hub.mu);
+            if (g_hub.active_gen == gen) { g_hub.failed = 1; g_hub.done = 1; g_hub.data_rev++; }
+            pthread_mutex_unlock(&g_hub.mu);
+            return;
+        }
+
+        // No sortingAttrs passed to MDQueryCreate so Spotlight returns the first batch in ~50ms
+        // instead of stalling 10+ seconds sorting tens of thousands of candidates inside mds.
+        MDQueryRef q = MDQueryCreate(kCFAllocatorDefault, qs, NULL, NULL);
+        CFRelease(qs);
+        if (!q) {
+            free(scopy);
+            pthread_mutex_lock(&g_hub.mu);
+            if (g_hub.active_gen == gen) { g_hub.failed = 1; g_hub.done = 1; g_hub.data_rev++; }
+            pthread_mutex_unlock(&g_hub.mu);
+            return;
+        }
+
+        // Apply explicit folder scopes only when narrower than Home (computer/home queries stay O(1) fast).
+        if (scopy && scopy[0] != '\0') {
+            CFMutableArrayRef arr = CFArrayCreateMutable(kCFAllocatorDefault, 0, &kCFTypeArrayCallBacks);
+            char *saveptr = NULL;
+            char *tok = strtok_r(scopy, "\n", &saveptr);
+            while (tok) {
+                if (tok[0] != '\0') {
+                    CFStringRef sc = CFStringCreateWithCString(kCFAllocatorDefault, tok, kCFStringEncodingUTF8);
+                    if (sc) {
+                        CFArrayAppendValue(arr, sc);
+                        CFRelease(sc);
+                    }
+                }
+                tok = strtok_r(NULL, "\n", &saveptr);
+            }
+            if (CFArrayGetCount(arr) > 0) {
+                MDQuerySetSearchScope(q, arr, 0);
+            }
+            CFRelease(arr);
+        }
+        free(scopy);
+
+        CFIndex cap = (max_count > 0 && max_count <= 2000) ? (CFIndex)max_count : 400;
+        MDQuerySetMaxCount(q, cap);
+        MDQuerySetDispatchQueue(q, g_hub.queue);
+
+        MDQueryBatchingParams bp = {
+            .first_max_num = 60,
+            .first_max_ms = 50,
+            .progress_max_num = 250,
+            .progress_max_ms = 120,
+            .update_max_num = 500,
+            .update_max_ms = 300,
+        };
+        MDQuerySetBatchingParameters(q, bp);
+
+        CFNotificationCenterRef nc = CFNotificationCenterGetLocalCenter();
+        CFNotificationCenterAddObserver(nc, (void *)(uintptr_t)gen, on_mdquery_progress, kMDQueryProgressNotification, q, CFNotificationSuspensionBehaviorCoalesce);
+        CFNotificationCenterAddObserver(nc, (void *)(uintptr_t)gen, on_mdquery_finish, kMDQueryDidFinishNotification, q, CFNotificationSuspensionBehaviorDeliverImmediately);
+
+        pthread_mutex_lock(&g_hub.mu);
+        if (g_hub.active_gen != gen) {
+            pthread_mutex_unlock(&g_hub.mu);
+            CFNotificationCenterRemoveObserver(nc, (void *)(uintptr_t)gen, kMDQueryProgressNotification, q);
+            CFNotificationCenterRemoveObserver(nc, (void *)(uintptr_t)gen, kMDQueryDidFinishNotification, q);
+            CFRelease(q);
+            return;
+        }
+        g_hub.active_query = q;
+        pthread_mutex_unlock(&g_hub.mu);
+
+        Boolean started = MDQueryExecute(q, kMDQueryWantsUpdates);
+        if (!started) {
+            pthread_mutex_lock(&g_hub.mu);
+            if (g_hub.active_gen == gen) { g_hub.failed = 1; g_hub.done = 1; g_hub.data_rev++; }
+            pthread_mutex_unlock(&g_hub.mu);
+        }
+    });
+
+    return gen;
+}
+
+// Polls the active search snapshot.
+// status_out[0] = done (0/1), status_out[1] = failed (0/1), status_out[2] = changed (0/1)
+// rev_inout[0] = last seen data_rev (updated in place)
+// Returns number of bytes copied into out_buf.
+uint64_t ts_mdquery_poll(uint64_t gen, uint64_t *rev_inout, uint8_t *out_buf, size_t out_cap, uint8_t *status_out, size_t status_len) {
+    uint64_t copied = 0;
+    if (status_len >= 3) {
+        status_out[0] = 0;
+        status_out[1] = 0;
+        status_out[2] = 0;
+    }
+    pthread_mutex_lock(&g_hub.mu);
+    if (g_hub.active_gen != gen) {
+        if (status_len >= 3) status_out[0] = 1;
+        pthread_mutex_unlock(&g_hub.mu);
+        return 0;
+    }
+    uint64_t cur_rev = g_hub.data_rev;
+    if (status_len >= 3) {
+        status_out[0] = (uint8_t)g_hub.done;
+        status_out[1] = (uint8_t)g_hub.failed;
+    }
+    if (rev_inout && cur_rev != rev_inout[0]) {
+        rev_inout[0] = cur_rev;
+        if (status_len >= 3) status_out[2] = 1;
+        if (g_hub.buf && g_hub.buf_len > 0 && out_buf && out_cap > 0) {
+            copied = g_hub.buf_len < out_cap ? g_hub.buf_len : out_cap;
+            memcpy(out_buf, g_hub.buf, copied);
+        }
+    }
+    pthread_mutex_unlock(&g_hub.mu);
+    return copied;
+}
+
+void ts_mdquery_stop(void) {
+    pthread_mutex_lock(&g_hub.mu);
+    stop_active_locked();
+    g_hub.done = 1;
+    pthread_mutex_unlock(&g_hub.mu);
+}
