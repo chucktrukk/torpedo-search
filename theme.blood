@@ -1,7 +1,8 @@
 namespace torpedo_search;
 
 // Attio layout + Uber contrast + shadcn neutral tokens (charlie-neutral-design).
-// Supports light and dark mode with color reserved for meaning (primary action, selection, status, match highlight).
+// Every button style sets an explicit `bg: .Some(...)` so host dark/light defaults
+// never paint unexpected black rectangles behind ghost or sidebar controls.
 
 @derive(Eq)
 pub struct Palette {
@@ -9,7 +10,9 @@ pub struct Palette {
     pub bg: ui.Color
     pub fg: ui.Color
     pub sidebar: ui.Color
-    pub sidebar_accent: ui.Color
+    pub sidebar_hover: ui.Color
+    pub sidebar_active: ui.Color
+    pub surface_subtle: ui.Color
     pub muted: ui.Color
     pub muted_fg: ui.Color
     pub primary: ui.Color
@@ -30,17 +33,19 @@ pub fn light_palette() -> Palette {
     Palette {
         dark: false
         bg: ui.Color.srgb(255u8, 255u8, 255u8, 1.0)
-        fg: ui.Color.srgb(26u8, 26u8, 26u8, 1.0)
+        fg: ui.Color.srgb(23u8, 23u8, 23u8, 1.0)
         sidebar: ui.Color.srgb(250u8, 250u8, 250u8, 1.0)
-        sidebar_accent: ui.Color.srgb(237u8, 237u8, 237u8, 1.0)
-        muted: ui.Color.srgb(245u8, 245u8, 245u8, 1.0)
-        muted_fg: ui.Color.srgb(115u8, 115u8, 115u8, 1.0)
-        primary: ui.Color.srgb(38u8, 38u8, 38u8, 1.0)
+        sidebar_hover: ui.Color.srgb(241u8, 241u8, 241u8, 1.0)
+        sidebar_active: ui.Color.srgb(235u8, 235u8, 235u8, 1.0)
+        surface_subtle: ui.Color.srgb(248u8, 248u8, 248u8, 1.0)
+        muted: ui.Color.srgb(243u8, 243u8, 243u8, 1.0)
+        muted_fg: ui.Color.srgb(112u8, 112u8, 112u8, 1.0)
+        primary: ui.Color.srgb(28u8, 28u8, 28u8, 1.0)
         primary_fg: ui.Color.srgb(250u8, 250u8, 250u8, 1.0)
-        primary_hover: ui.Color.srgb(60u8, 60u8, 60u8, 1.0)
-        border: ui.Color.srgb(229u8, 229u8, 229u8, 1.0)
-        input_border: ui.Color.srgb(216u8, 216u8, 216u8, 1.0)
-        accent_hover: ui.Color.srgb(242u8, 242u8, 242u8, 1.0)
+        primary_hover: ui.Color.srgb(52u8, 52u8, 52u8, 1.0)
+        border: ui.Color.srgb(230u8, 230u8, 230u8, 1.0)
+        input_border: ui.Color.srgb(214u8, 214u8, 214u8, 1.0)
+        accent_hover: ui.Color.srgb(244u8, 244u8, 244u8, 1.0)
         link: ui.Color.srgb(37u8, 99u8, 235u8, 1.0)
         destructive: ui.Color.srgb(220u8, 38u8, 38u8, 1.0)
         highlight_bg: ui.Color.srgb(239u8, 246u8, 255u8, 1.0)
@@ -53,21 +58,23 @@ pub fn light_palette() -> Palette {
 pub fn dark_palette() -> Palette {
     Palette {
         dark: true
-        bg: ui.Color.srgb(23u8, 23u8, 23u8, 1.0)
-        fg: ui.Color.srgb(250u8, 250u8, 250u8, 1.0)
-        sidebar: ui.Color.srgb(31u8, 31u8, 31u8, 1.0)
-        sidebar_accent: ui.Color.srgb(52u8, 52u8, 52u8, 1.0)
-        muted: ui.Color.srgb(42u8, 42u8, 42u8, 1.0)
-        muted_fg: ui.Color.srgb(163u8, 163u8, 163u8, 1.0)
-        primary: ui.Color.srgb(232u8, 232u8, 232u8, 1.0)
-        primary_fg: ui.Color.srgb(26u8, 26u8, 26u8, 1.0)
-        primary_hover: ui.Color.srgb(212u8, 212u8, 212u8, 1.0)
+        bg: ui.Color.srgb(20u8, 20u8, 20u8, 1.0)
+        fg: ui.Color.srgb(248u8, 248u8, 248u8, 1.0)
+        sidebar: ui.Color.srgb(26u8, 26u8, 26u8, 1.0)
+        sidebar_hover: ui.Color.srgb(38u8, 38u8, 38u8, 1.0)
+        sidebar_active: ui.Color.srgb(46u8, 46u8, 46u8, 1.0)
+        surface_subtle: ui.Color.srgb(28u8, 28u8, 28u8, 1.0)
+        muted: ui.Color.srgb(38u8, 38u8, 38u8, 1.0)
+        muted_fg: ui.Color.srgb(160u8, 160u8, 160u8, 1.0)
+        primary: ui.Color.srgb(240u8, 240u8, 240u8, 1.0)
+        primary_fg: ui.Color.srgb(20u8, 20u8, 20u8, 1.0)
+        primary_hover: ui.Color.srgb(218u8, 218u8, 218u8, 1.0)
         border: ui.Color.srgb(255u8, 255u8, 255u8, 0.10)
         input_border: ui.Color.srgb(255u8, 255u8, 255u8, 0.16)
-        accent_hover: ui.Color.srgb(48u8, 48u8, 48u8, 1.0)
+        accent_hover: ui.Color.srgb(36u8, 36u8, 36u8, 1.0)
         link: ui.Color.srgb(96u8, 165u8, 250u8, 1.0)
         destructive: ui.Color.srgb(248u8, 113u8, 113u8, 1.0)
-        highlight_bg: ui.Color.srgb(59u8, 130u8, 246u8, 0.20)
+        highlight_bg: ui.Color.srgb(59u8, 130u8, 246u8, 0.14)
         highlight_fg: ui.Color.srgb(147u8, 197u8, 253u8, 1.0)
         badge_excl_bg: ui.Color.srgb(239u8, 68u8, 68u8, 0.18)
         badge_excl_fg: ui.Color.srgb(252u8, 165u8, 165u8, 1.0)
@@ -98,6 +105,10 @@ pub fn font_small() -> ui.Font {
     ui.Font { size_pt: 12.0, face: ui.FACE_REGULAR, explicit_face: true }
 }
 
+pub fn font_small_medium() -> ui.Font {
+    ui.Font { size_pt: 12.0, face: ui.FACE_MEDIUM, explicit_face: true }
+}
+
 pub fn font_mono() -> ui.Font {
     ui.Font { size_pt: 11.5, face: ui.FACE_MONO, explicit_face: true }
 }
@@ -109,7 +120,7 @@ pub fn style_btn_primary(p: Palette) -> ui.Style {
         pressed_bg: .Some(p.primary_hover)
         color: .Some(p.primary_fg)
         radius: 6.0
-        pad: ui.Insets.xy(12.0, 6.0)
+        pad: ui.Insets.xy(14.0, 6.0)
         font: font_medium()
     }
 }
@@ -118,24 +129,37 @@ pub fn style_btn_outline(p: Palette) -> ui.Style {
     ui.Style {
         bg: .Some(p.bg)
         hover_bg: .Some(p.accent_hover)
-        pressed_bg: .Some(p.sidebar_accent)
+        pressed_bg: .Some(p.sidebar_active)
         border: .Some(p.border)
         border_w: 1.0
         color: .Some(p.fg)
         radius: 6.0
         pad: ui.Insets.xy(10.0, 5.0)
-        font: font_small()
+        font: font_small_medium()
     }
 }
 
-pub fn style_btn_ghost(p: Palette) -> ui.Style {
+pub fn style_btn_ghost(p: Palette, surface: ui.Color) -> ui.Style {
     ui.Style {
+        bg: .Some(surface)
         hover_bg: .Some(p.accent_hover)
-        pressed_bg: .Some(p.sidebar_accent)
+        pressed_bg: .Some(p.sidebar_active)
         color: .Some(p.muted_fg)
         radius: 6.0
-        pad: ui.Insets.xy(8.0, 4.0)
-        font: font_small()
+        pad: ui.Insets.xy(8.0, 5.0)
+        font: font_small_medium()
+    }
+}
+
+pub fn style_sidebar_item(p: Palette, active: bool) -> ui.Style {
+    ui.Style {
+        bg: .Some(if active { p.sidebar_active } else { p.sidebar })
+        hover_bg: .Some(if active { p.sidebar_active } else { p.sidebar_hover })
+        pressed_bg: .Some(p.sidebar_active)
+        color: .Some(p.fg)
+        radius: 6.0
+        pad: ui.Insets.xy(9.0, 6.0)
+        font: if active { font_medium() } else { font_body() }
     }
 }
 
@@ -143,21 +167,23 @@ pub fn style_pill_active(p: Palette) -> ui.Style {
     ui.Style {
         bg: .Some(p.highlight_bg)
         hover_bg: .Some(p.highlight_bg)
+        pressed_bg: .Some(p.highlight_bg)
         color: .Some(p.highlight_fg)
-        radius: 999.0
-        pad: ui.Insets.xy(9.0, 3.5)
-        font: font_section()
+        radius: 6.0
+        pad: ui.Insets.xy(9.0, 4.5)
+        font: font_small_medium()
     }
 }
 
 pub fn style_pill_neutral(p: Palette) -> ui.Style {
     ui.Style {
         bg: .Some(p.muted)
-        hover_bg: .Some(p.sidebar_accent)
+        hover_bg: .Some(p.sidebar_active)
+        pressed_bg: .Some(p.sidebar_active)
         color: .Some(p.fg)
-        radius: 999.0
-        pad: ui.Insets.xy(9.0, 3.5)
-        font: font_section()
+        radius: 6.0
+        pad: ui.Insets.xy(9.0, 4.5)
+        font: font_small_medium()
     }
 }
 
@@ -165,10 +191,11 @@ pub fn style_pill_exclude(p: Palette) -> ui.Style {
     ui.Style {
         bg: .Some(p.badge_excl_bg)
         hover_bg: .Some(p.badge_excl_bg)
+        pressed_bg: .Some(p.badge_excl_bg)
         color: .Some(p.badge_excl_fg)
-        radius: 999.0
-        pad: ui.Insets.xy(9.0, 3.5)
-        font: font_section()
+        radius: 6.0
+        pad: ui.Insets.xy(9.0, 4.5)
+        font: font_small_medium()
     }
 }
 

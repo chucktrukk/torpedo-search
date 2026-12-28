@@ -1,19 +1,26 @@
 namespace torpedo_search;
 
 // Torpedo Search native Metal UI (pkg/ui + pkg/ui/app).
-// Attio layout + Uber contrast + shadcn neutral tokens (light and dark mode).
+// Attio layout + Uber contrast + shadcn neutral tokens + progressive disclosure.
 
 pub enum Msg {
     ToggleTheme
     ToggleRawQuery
+    ToggleSaveTemplateDrawer
+    ToggleNewTagClassDrawer
+    ToggleScopeEditor
+    ToggleExcludeEditor
+    TogglePostFilterBar
     SetQuickQuery { value: str }
     ClearAll
     RunSearch
     // Criteria builder
+    SetRootBoolOp { op: BoolOp }
     CycleRootBoolOp
     AddRootRule
     AddSubgroup
     RemoveSubgroup { group_id: u64 }
+    SetSubgroupBoolOp { group_id: u64, op: BoolOp }
     CycleSubgroupBoolOp { group_id: u64 }
     AddRuleToSubgroup { group_id: u64 }
     ToggleRuleEnabled { group_id: u64, rule_id: u64 }
@@ -24,6 +31,7 @@ pub enum Msg {
     // Scopes, exclusions, post-query filter
     SetNewScopeInput { value: str }
     AddScope
+    AddQuickScope { path: str }
     RemoveScope { idx: u64 }
     SetNewExcludeInput { value: str }
     AddExclude
@@ -50,10 +58,16 @@ pub enum Msg {
 pub struct AppState {
     pub dark: bool = false
     pub show_raw_query: bool = false
-    pub active_title: str = "New Search"
+    pub show_save_template: bool = false
+    pub show_new_tag_class: bool = false
+    pub show_scope_editor: bool = false
+    pub show_exclude_editor: bool = false
+    pub show_post_filter: bool = false
+    pub home_dir: str = ""
+    pub active_title: str = "Recent Files"
     pub next_id: u64 = 100u64
 
-    pub quick_query: str = ""
+    pub quick_query: str = "modified:7d"
     pub root_group: CriteriaGroup = CriteriaGroup {
         id: 1u64
         bool_op: .All
@@ -111,11 +125,28 @@ priv fn alloc_id(mut s: AppState) -> u64 {
     id
 }
 
+priv fn default_op_for_field(f: CriterionField) -> RelOp {
+    match f {
+        .Name => .Contains
+        .TextContent => .Contains
+        .Kind => .Is
+        .Extension => .Is
+        .Tag => .Is
+        .ModifiedDate => .WithinLastDays
+        .FileSizeKb => .GreaterThan
+        .AnyAttribute => .Contains
+    }
+}
+
 priv fn mutate_rule_in_vec(mut rules: Vec<CriterionRule>, rule_id: u64, kind: u8, val: str) {
     for i in 0..rules.len() {
         if rules[i].id == rule_id {
             if kind == 1u8 { rules[i].enabled = !rules[i].enabled }
-            else if kind == 2u8 { rules[i].field = rules[i].field.next() }
+            else if kind == 2u8 {
+                let next_f = rules[i].field.next()
+                rules[i].field = next_f
+                rules[i].op = default_op_for_field(next_f)
+            }
             else if kind == 3u8 { rules[i].op = rules[i].op.next() }
             else if kind == 4u8 { rules[i].value = val.clone() }
             return
@@ -139,11 +170,15 @@ priv fn remove_str_at(xs: Vec<str>, idx: u64) -> Vec<str> {
     out
 }
 
-// Pure state transition for testable, deterministic UI updates.
-// Side effects (Spotlight search, preview extraction, persistence, Finder reveal)
-// are executed by `on_event` below.
+priv fn shorten_home(path: str, home: str) -> str {
+    if !home.is_empty() && path.starts_with(home) {
+        let rest = path[home.len()..path.len()].clone()
+        return "~$rest"
+    }
+    path.clone()
+}
+
 pub fn reduce_pure(mut s: AppState, move msg: Msg) -> u8 {
-    // Return codes for host effects:
     // 0 = none, 1 = run search, 2 = persist store, 3 = load preview, 4 = open file, 5 = reveal file
     s.status_notice = ""
     match move msg {
@@ -153,6 +188,28 @@ pub fn reduce_pure(mut s: AppState, move msg: Msg) -> u8 {
         }
         .ToggleRawQuery => {
             s.show_raw_query = !s.show_raw_query
+            0u8
+        }
+        .ToggleSaveTemplateDrawer => {
+            s.show_save_template = !s.show_save_template
+            0u8
+        }
+        .ToggleNewTagClassDrawer => {
+            s.show_new_tag_class = !s.show_new_tag_class
+            0u8
+        }
+        .ToggleScopeEditor => {
+            s.show_scope_editor = !s.show_scope_editor
+            s.show_exclude_editor = false
+            0u8
+        }
+        .ToggleExcludeEditor => {
+            s.show_exclude_editor = !s.show_exclude_editor
+            s.show_scope_editor = false
+            0u8
+        }
+        .TogglePostFilterBar => {
+            s.show_post_filter = !s.show_post_filter
             0u8
         }
         .SetQuickQuery { value } => {
@@ -171,6 +228,7 @@ pub fn reduce_pure(mut s: AppState, move msg: Msg) -> u8 {
             }
             s.active_tags = []
             s.post_filter.pattern = ""
+            s.show_post_filter = false
             s.results = []
             s.selected_idx = .None
             s.preview = .None
@@ -182,6 +240,11 @@ pub fn reduce_pure(mut s: AppState, move msg: Msg) -> u8 {
         .RunSearch => {
             recompute_query_preview(mut s)
             1u8
+        }
+        .SetRootBoolOp { op } => {
+            s.root_group.bool_op = op
+            recompute_query_preview(mut s)
+            0u8
         }
         .CycleRootBoolOp => {
             s.root_group.bool_op = s.root_group.bool_op.next()
@@ -213,6 +276,15 @@ pub fn reduce_pure(mut s: AppState, move msg: Msg) -> u8 {
                 if g.id != group_id { out.push(g.clone()) }
             }
             s.root_group.subgroups = move out
+            recompute_query_preview(mut s)
+            0u8
+        }
+        .SetSubgroupBoolOp { group_id, op } => {
+            for i in 0..s.root_group.subgroups.len() {
+                if s.root_group.subgroups[i].id == group_id {
+                    s.root_group.subgroups[i].bool_op = op
+                }
+            }
             recompute_query_preview(mut s)
             0u8
         }
@@ -309,7 +381,15 @@ pub fn reduce_pure(mut s: AppState, move msg: Msg) -> u8 {
             if !v.is_empty() && !s.search_scopes.contains(v) {
                 s.search_scopes.push(move v)
                 s.new_scope_input = ""
+                s.show_scope_editor = false
             }
+            0u8
+        }
+        .AddQuickScope { path } => {
+            if !s.search_scopes.contains(path) {
+                s.search_scopes.push(move path)
+            }
+            s.show_scope_editor = false
             0u8
         }
         .RemoveScope { idx } => {
@@ -325,6 +405,7 @@ pub fn reduce_pure(mut s: AppState, move msg: Msg) -> u8 {
             if !v.is_empty() && !s.exclude_paths.contains(v) {
                 s.exclude_paths.push(move v)
                 s.new_exclude_input = ""
+                s.show_exclude_editor = false
             }
             0u8
         }
@@ -350,6 +431,7 @@ pub fn reduce_pure(mut s: AppState, move msg: Msg) -> u8 {
                 s.exclude_paths = t.exclude_paths.clone()
                 s.active_tags = t.active_tags.clone()
                 s.post_filter = t.post_filter.clone()
+                s.show_post_filter = !s.post_filter.pattern.is_empty()
                 recompute_query_preview(mut s)
                 return 1u8
             }
@@ -362,7 +444,7 @@ pub fn reduce_pure(mut s: AppState, move msg: Msg) -> u8 {
         .SaveCurrentAsTemplate => {
             let name = s.save_template_name.trim()
             if name.is_empty() {
-                s.status_notice = "Enter a template name first"
+                s.status_notice = "Enter a template name"
                 return 0u8
             }
             let tpl = SearchTemplate {
@@ -386,7 +468,8 @@ pub fn reduce_pure(mut s: AppState, move msg: Msg) -> u8 {
             }
             s.active_title = move name
             s.save_template_name = ""
-            s.status_notice = "Template saved"
+            s.show_save_template = false
+            s.status_notice = "Saved template"
             2u8
         }
         .ApplyTagClass { idx } => {
@@ -428,7 +511,7 @@ pub fn reduce_pure(mut s: AppState, move msg: Msg) -> u8 {
         .SaveNewTagClass => {
             let name = s.new_tag_class_name.trim()
             if name.is_empty() {
-                s.status_notice = "Enter a tag class name"
+                s.status_notice = "Enter a class name"
                 return 0u8
             }
             let raw_parts = s.new_tag_class_tags.split(",")
@@ -438,11 +521,10 @@ pub fn reduce_pure(mut s: AppState, move msg: Msg) -> u8 {
                 if !t.is_empty() { tags.push(move t) }
             }
             if tags.is_empty() {
-                // Fall back to currently active tags if input is blank
                 for t in s.active_tags { tags.push(t.clone()) }
             }
             if tags.is_empty() {
-                s.status_notice = "Add at least one tag (comma separated)"
+                s.status_notice = "Add tags separated by commas"
                 return 0u8
             }
             let tc = TagClass { name: name.clone(), tags: move tags, match_all: s.tags_match_all }
@@ -458,7 +540,8 @@ pub fn reduce_pure(mut s: AppState, move msg: Msg) -> u8 {
             }
             s.new_tag_class_name = ""
             s.new_tag_class_tags = ""
-            s.status_notice = "Tag class saved"
+            s.show_new_tag_class = false
+            s.status_notice = "Saved tag class"
             2u8
         }
         .SelectResult { idx } => {
@@ -497,11 +580,11 @@ pub fn handle_event(mut s: AppState, move msg: Msg) needs { std.sys.Env, std.sys
             250u64,
         ) catch {
             regex.Refused { .. } => {
-                s.error_message = "Invalid regular expression in results filter"
+                s.error_message = "Invalid regular expression in filter"
                 return
             }
             std.sys.IoError { .. } => {
-                s.error_message = "Could not run Spotlight query (mdfind)"
+                s.error_message = "Spotlight search failed"
                 return
             }
         }
@@ -555,88 +638,101 @@ priv fn draw_hline(p: Palette, key: str, mut v: ui.View<Msg>) {
 }
 
 priv fn draw_sidebar(s: AppState, p: Palette, mut v: ui.View<Msg>) {
-    let st_side = v.style(ui.Style { bg: .Some(p.sidebar), pad: ui.Insets.xy(12.0, 14.0) })
+    let st_side = v.style(ui.Style { bg: .Some(p.sidebar) })
+    let st_top = v.style(ui.Style { pad: ui.Insets { left: 14.0, top: 38.0, right: 12.0, bottom: 10.0, specified: true } })
+    let st_scroll = v.style(ui.Style { pad: ui.Insets.xy(10.0, 6.0) })
+    let st_footer = v.style(ui.Style { pad: ui.Insets.xy(10.0, 10.0) })
     let st_brand = v.style(ui.Style { color: .Some(p.fg), font: font_title() })
-    let st_sec = v.style(ui.Style { color: .Some(p.muted_fg), font: font_section() })
-    let st_item = v.style(ui.Style {
-        hover_bg: .Some(p.sidebar_accent)
-        pressed_bg: .Some(p.sidebar_accent)
-        color: .Some(p.fg)
-        radius: 6.0
-        pad: ui.Insets.xy(8.0, 5.5)
-        font: font_body()
-    })
-    let st_item_active = v.style(ui.Style {
-        bg: .Some(p.sidebar_accent)
-        hover_bg: .Some(p.sidebar_accent)
-        color: .Some(p.fg)
-        radius: 6.0
-        pad: ui.Insets.xy(8.0, 5.5)
-        font: font_medium()
-    })
+    let st_sec = v.style(ui.Style { color: .Some(p.muted_fg), pad: ui.Insets.xy(6.0, 2.0), font: font_section() })
+    let st_item = v.style(style_sidebar_item(p, false))
+    let st_item_active = v.style(style_sidebar_item(p, true))
+    let st_ghost = v.style(style_btn_ghost(p, p.sidebar))
     let st_field = v.style(style_field(p))
     let st_btn = v.style(style_btn_outline(p))
     let st_pill_on = v.style(style_pill_active(p))
     let st_pill_off = v.style(style_pill_neutral(p))
-    let st_notice = v.style(ui.Style { color: .Some(p.link), font: font_section() })
+    let st_notice = v.style(ui.Style { color: .Some(p.link), pad: ui.Insets.xy(6.0, 2.0), font: font_section() })
 
-    v.scroll("sidebar", ui.Box { w: .Fixed { pt: 236.0 }, h: .Fill, gap: 12.0, style: st_side }) { mut v =>
-        v.text("brand", "Torpedo Search", st_brand)
-
-        // Templates section
-        v.col("tpl-sec", ui.Box { gap: 4.0 }) { mut v =>
-            v.text("tpl-hdr", "Templates", st_sec)
-            for i in 0..s.store.templates.len() {
-                let t = s.store.templates[i]
-                let st = if s.active_title == t.name { st_item_active } else { st_item }
-                v.button_styled("tpl-$i", t.name, st, Msg.ApplyTemplate { idx: i })
-            }
-            v.row("tpl-save-row", ui.Box { gap: 6.0, align: .Center, pad: ui.Insets.xy(0.0, 4.0) }) { mut v =>
-                v.field("tpl-name", "Save as template", s.save_template_name, ui.FieldSpec { h: .Fixed { pt: 28.0 }, style: st_field }) { move val =>
-                    Msg.SetSaveTemplateName { value: move val }
-                }
-                v.button_styled("tpl-save-btn", "Save", st_btn, Msg.SaveCurrentAsTemplate)
-            }
+    v.col("sidebar", ui.Box { w: .Fixed { pt: 228.0 }, h: .Fill, style: st_side }) { mut v =>
+        // Top brand lockup (clears macOS traffic lights cleanly)
+        v.row("side-top", ui.Box { justify: .SpaceBetween, align: .Center, style: st_top }) { mut v =>
+            v.text("brand", "Torpedo Search", st_brand)
+            v.button_styled("btn-new", "+ New", st_ghost, Msg.ClearAll)
         }
+        draw_hline(p, "side-top-sep", mut v)
 
-        draw_hline(p, "side-sep-1", mut v)
-
-        // Saved Tag Classes section
-        v.col("tc-sec", ui.Box { gap: 6.0 }) { mut v =>
-            v.row("tc-hdr-row", ui.Box { justify: .SpaceBetween, align: .Center }) { mut v =>
-                v.text("tc-hdr", "Tag Classes", st_sec)
-                let mode_lbl = if s.tags_match_all { "Match All" } else { "Match Any" }
-                v.button_styled("tc-mode", mode_lbl, st_pill_off, Msg.ToggleTagsMatchAll)
-            }
-            for i in 0..s.store.tag_classes.len() {
-                let tc = s.store.tag_classes[i]
-                let summary = std.text.join(tc.tags, ", ")
-                v.button_styled("tc-$i", "${tc.name} (${summary})", st_item, Msg.ApplyTagClass { idx: i })
-            }
-            if !s.active_tags.is_empty() {
-                v.text("active-tags-hdr", "Active tags", st_sec)
-                v.row("active-tags-row", ui.Box { gap: 4.0 }) { mut v =>
-                    for j in 0..s.active_tags.len() {
-                        let tg = s.active_tags[j]
-                        v.button_styled("atag-$j", "$tg ×", st_pill_on, Msg.ToggleActiveTag { tag: tg.clone() })
+        // Scrollable nav: Templates + Tag Classes
+        v.scroll("side-scroll", ui.Box { w: .Fill, h: .Fill, gap: 14.0, style: st_scroll }) { mut v =>
+            // Templates
+            v.col("tpl-sec", ui.Box { gap: 2.0 }) { mut v =>
+                v.row("tpl-hdr-row", ui.Box { justify: .SpaceBetween, align: .Center }) { mut v =>
+                    v.text("tpl-hdr", "Templates", st_sec)
+                    v.button_styled("tpl-add-tog", if s.show_save_template { "Done" } else { "+ Save" }, st_ghost, Msg.ToggleSaveTemplateDrawer)
+                }
+                for i in 0..s.store.templates.len() {
+                    let t = s.store.templates[i]
+                    let st = if s.active_title == t.name { st_item_active } else { st_item }
+                    v.button_styled("tpl-$i", t.name, st, Msg.ApplyTemplate { idx: i })
+                }
+                if s.show_save_template {
+                    v.row("tpl-save-row", ui.Box { gap: 6.0, align: .Center, pad: ui.Insets.xy(4.0, 6.0) }) { mut v =>
+                        v.field("tpl-name", "Template name", s.save_template_name, ui.FieldSpec { h: .Fixed { pt: 28.0 }, style: st_field }) { move val =>
+                            Msg.SetSaveTemplateName { value: move val }
+                        }
+                        v.button_styled("tpl-save-btn", "Save", st_btn, Msg.SaveCurrentAsTemplate)
                     }
                 }
             }
-            v.col("tc-create", ui.Box { gap: 4.0, pad: ui.Insets.xy(0.0, 4.0) }) { mut v =>
-                v.field("tc-name-in", "New tag class name", s.new_tag_class_name, ui.FieldSpec { h: .Fixed { pt: 28.0 }, style: st_field }) { move val =>
-                    Msg.SetNewTagClassName { value: move val }
+
+            // Tag Classes
+            v.col("tc-sec", ui.Box { gap: 2.0 }) { mut v =>
+                v.row("tc-hdr-row", ui.Box { justify: .SpaceBetween, align: .Center }) { mut v =>
+                    v.text("tc-hdr", "Tag Classes", st_sec)
+                    v.button_styled("tc-add-tog", if s.show_new_tag_class { "Done" } else { "+ New" }, st_ghost, Msg.ToggleNewTagClassDrawer)
                 }
-                v.row("tc-tags-row", ui.Box { gap: 6.0, align: .Center }) { mut v =>
-                    v.field("tc-tags-in", "Tags (a, b)", s.new_tag_class_tags, ui.FieldSpec { h: .Fixed { pt: 28.0 }, style: st_field }) { move val =>
-                        Msg.SetNewTagClassTags { value: move val }
+                for i in 0..s.store.tag_classes.len() {
+                    let tc = s.store.tag_classes[i]
+                    let n = tc.tags.len()
+                    v.button_styled("tc-$i", "${tc.name}  ($n)", st_item, Msg.ApplyTagClass { idx: i })
+                }
+                if !s.active_tags.is_empty() {
+                    v.row("atags-hdr-row", ui.Box { justify: .SpaceBetween, align: .Center, pad: ui.Insets.xy(0.0, 4.0) }) { mut v =>
+                        v.text("atags-hdr", "Active tags", st_sec)
+                        let mode_lbl = if s.tags_match_all { "All" } else { "Any" }
+                        v.button_styled("tc-mode", mode_lbl, st_pill_off, Msg.ToggleTagsMatchAll)
                     }
-                    v.button_styled("tc-save-btn", "Save", st_btn, Msg.SaveNewTagClass)
+                    v.row("active-tags-row", ui.Box { gap: 4.0, pad: ui.Insets.xy(4.0, 0.0) }) { mut v =>
+                        for j in 0..s.active_tags.len() {
+                            let tg = s.active_tags[j]
+                            v.button_styled("atag-$j", "$tg ×", st_pill_on, Msg.ToggleActiveTag { tag: tg.clone() })
+                        }
+                    }
                 }
+                if s.show_new_tag_class {
+                    v.col("tc-create", ui.Box { gap: 6.0, pad: ui.Insets.xy(4.0, 6.0) }) { mut v =>
+                        v.field("tc-name-in", "Class name", s.new_tag_class_name, ui.FieldSpec { h: .Fixed { pt: 28.0 }, style: st_field }) { move val =>
+                            Msg.SetNewTagClassName { value: move val }
+                        }
+                        v.row("tc-tags-row", ui.Box { gap: 6.0, align: .Center }) { mut v =>
+                            v.field("tc-tags-in", "Tags (a, b)", s.new_tag_class_tags, ui.FieldSpec { h: .Fixed { pt: 28.0 }, style: st_field }) { move val =>
+                                Msg.SetNewTagClassTags { value: move val }
+                            }
+                            v.button_styled("tc-save-btn", "Save", st_btn, Msg.SaveNewTagClass)
+                        }
+                    }
+                }
+            }
+
+            if !s.status_notice.is_empty() {
+                v.text("notice", s.status_notice, st_notice)
             }
         }
 
-        if !s.status_notice.is_empty() {
-            v.text("notice", s.status_notice, st_notice)
+        // Utility footer (Attio workspace footer)
+        draw_hline(p, "side-foot-sep", mut v)
+        v.row("side-footer", ui.Box { justify: .SpaceBetween, align: .Center, style: st_footer }) { mut v =>
+            v.button_styled("btn-theme", if s.dark { "Light mode" } else { "Dark mode" }, st_ghost, Msg.ToggleTheme)
+            v.button_styled("btn-raw", if s.show_raw_query { "Hide query" } else { "Query" }, st_ghost, Msg.ToggleRawQuery)
         }
     }
 }
@@ -646,9 +742,7 @@ priv fn draw_main_workspace(s: AppState, p: Palette, mut v: ui.View<Msg>) {
         draw_header(s, p, mut v)
         draw_hline(p, "hdr-sep", mut v)
         draw_quick_search_bar(s, p, mut v)
-        draw_hline(p, "qs-sep", mut v)
         draw_criteria_builder(s, p, mut v)
-        draw_hline(p, "crit-sep", mut v)
         draw_scopes_and_filter_bar(s, p, mut v)
         draw_hline(p, "scope-sep", mut v)
         draw_results_area(s, p, mut v)
@@ -656,128 +750,154 @@ priv fn draw_main_workspace(s: AppState, p: Palette, mut v: ui.View<Msg>) {
 }
 
 priv fn draw_header(s: AppState, p: Palette, mut v: ui.View<Msg>) {
-    let st_hdr = v.style(ui.Style { pad: ui.Insets.xy(16.0, 10.0) })
+    let st_hdr = v.style(ui.Style { pad: ui.Insets { left: 20.0, top: 34.0, right: 20.0, bottom: 10.0, specified: true } })
     let st_title = v.style(ui.Style { color: .Some(p.fg), font: font_title() })
-    let st_count = v.style(ui.Style { color: .Some(p.muted_fg), font: font_small() })
+    let st_count = v.style(ui.Style { bg: .Some(p.muted), color: .Some(p.muted_fg), radius: 999.0, pad: ui.Insets.xy(8.0, 2.5), font: font_section() })
     let st_primary = v.style(style_btn_primary(p))
-    let st_outline = v.style(style_btn_outline(p))
-    let st_ghost = v.style(style_btn_ghost(p))
+    let st_ghost = v.style(style_btn_ghost(p, p.bg))
 
     v.row("header", ui.Box { justify: .SpaceBetween, align: .Center, style: st_hdr }) { mut v =>
         v.row("hdr-left", ui.Box { w: .Hug, gap: 10.0, align: .Center }) { mut v =>
             v.text("hdr-title", s.active_title, st_title)
             if s.has_searched {
                 let n = s.results.len()
-                v.text("hdr-count", "$n results", st_count)
+                let unit = if n == 1u64 { "file" } else { "files" }
+                v.row("hdr-count-pill", ui.Box { w: .Hug, style: st_count }) { mut v =>
+                    v.text("hdr-count", "$n $unit", v.style(ui.Style { color: .Some(p.muted_fg), font: font_section() }))
+                }
             }
         }
         v.row("hdr-right", ui.Box { w: .Hug, gap: 8.0, align: .Center }) { mut v =>
-            v.button_styled("btn-raw", if s.show_raw_query { "Hide query" } else { "Inspect query" }, st_ghost, Msg.ToggleRawQuery)
-            v.button_styled("btn-theme", if s.dark { "Light" } else { "Dark" }, st_outline, Msg.ToggleTheme)
-            v.button_styled("btn-clear", "Reset", st_outline, Msg.ClearAll)
+            v.button_styled("btn-clear", "Reset", st_ghost, Msg.ClearAll)
             v.button_styled("btn-search", "Search", st_primary, Msg.RunSearch)
         }
     }
 }
 
 priv fn draw_quick_search_bar(s: AppState, p: Palette, mut v: ui.View<Msg>) {
-    let st_wrap = v.style(ui.Style { pad: ui.Insets.xy(16.0, 10.0) })
+    let st_wrap = v.style(ui.Style { pad: ui.Insets { left: 20.0, top: 12.0, right: 20.0, bottom: 8.0, specified: true } })
     let st_field = v.style(style_field(p))
     let st_pill = v.style(style_pill_active(p))
     let st_excl = v.style(style_pill_exclude(p))
-    let st_raw = v.style(ui.Style { bg: .Some(p.muted), color: .Some(p.muted_fg), radius: 6.0, pad: ui.Insets.xy(10.0, 6.0), font: font_mono() })
+    let st_raw = v.style(ui.Style { bg: .Some(p.surface_subtle), border: .Some(p.border), border_w: 1.0, color: .Some(p.muted_fg), radius: 6.0, pad: ui.Insets.xy(10.0, 7.0), font: font_mono() })
 
     v.col("quick-wrap", ui.Box { gap: 8.0, style: st_wrap }) { mut v =>
         v.field(
             "quick-input",
-            "Quick search (kind:pdf modified:7d \"phrase\" -exclude OR tag:Work)",
+            "Search files, content, or kind:pdf modified:7d",
             s.quick_query,
-            ui.FieldSpec { h: .Fixed { pt: 34.0 }, style: st_field },
+            ui.FieldSpec { h: .Fixed { pt: 36.0 }, style: st_field },
         ) { move val => Msg.SetQuickQuery { value: move val } }
 
         if !s.parsed_tokens.is_empty() {
             v.row("parsed-toks", ui.Box { gap: 6.0, align: .Center }) { mut v =>
                 for i in 0..s.parsed_tokens.len() {
                     let tok = s.parsed_tokens[i]
-                    let st = if tok.negated { st_excl } else { st_pill }
-                    v.text("ptok-$i", tok.label, st)
+                    let box_st = if tok.negated { st_excl } else { st_pill }
+                    let txt_st = v.style(ui.Style { color: .Some(if tok.negated { p.badge_excl_fg } else { p.highlight_fg }), font: font_section() })
+                    v.row("ptok-box-$i", ui.Box { w: .Hug, style: box_st }) { mut v =>
+                        v.text("ptok-$i", tok.label, txt_st)
+                    }
                 }
             }
         }
 
         if s.show_raw_query {
-            let q = if s.compiled_query.is_empty() { "(empty query)" } else { s.compiled_query.clone() }
+            let q = if s.compiled_query.is_empty() { "No Spotlight query" } else { s.compiled_query.clone() }
             v.text("raw-query", q, st_raw)
         }
     }
 }
 
+priv fn draw_bool_segment(
+    key_prefix: str,
+    current: BoolOp,
+    p: Palette,
+    mut v: ui.View<Msg>,
+    on_all: Msg,
+    on_any: Msg,
+    on_none: Msg,
+) {
+    let st_wrap = v.style(ui.Style { bg: .Some(p.muted), radius: 6.0, pad: ui.Insets.all(2.0) })
+    let st_on = v.style(ui.Style { bg: .Some(p.bg), hover_bg: .Some(p.bg), color: .Some(p.fg), radius: 4.5, pad: ui.Insets.xy(8.0, 3.0), font: font_small_medium() })
+    let st_off = v.style(ui.Style { bg: .Some(p.muted), hover_bg: .Some(p.sidebar_active), color: .Some(p.muted_fg), radius: 4.5, pad: ui.Insets.xy(8.0, 3.0), font: font_small() })
+
+    v.row(key_prefix, ui.Box { w: .Hug, gap: 2.0, align: .Center, style: st_wrap }) { mut v =>
+        v.button_styled("$key_prefix-all", "All", if current is .All { st_on } else { st_off }, on_all.clone())
+        v.button_styled("$key_prefix-any", "Any", if current is .Any { st_on } else { st_off }, on_any.clone())
+        v.button_styled("$key_prefix-none", "None", if current is .None { st_on } else { st_off }, on_none.clone())
+    }
+}
+
 priv fn draw_criteria_builder(s: AppState, p: Palette, mut v: ui.View<Msg>) {
-    let st_wrap = v.style(ui.Style { pad: ui.Insets.xy(16.0, 10.0) })
+    let st_wrap = v.style(ui.Style { pad: ui.Insets { left: 20.0, top: 6.0, right: 20.0, bottom: 10.0, specified: true } })
     let st_sec = v.style(ui.Style { color: .Some(p.muted_fg), font: font_section() })
-    let st_op = v.style(style_pill_active(p))
     let st_btn = v.style(style_btn_outline(p))
-    let st_ghost = v.style(style_btn_ghost(p))
-    let st_rail = v.style(ui.Style { bg: .Some(p.border) })
+    let st_ghost_sub = v.style(style_btn_ghost(p, p.surface_subtle))
+    let st_sub_box = v.style(ui.Style { bg: .Some(p.surface_subtle), border: .Some(p.border), border_w: 1.0, radius: 8.0, pad: ui.Insets.xy(12.0, 10.0) })
 
     v.col("criteria-wrap", ui.Box { gap: 8.0, style: st_wrap }) { mut v =>
         // Root AND / OR / NONE header
         v.row("crit-root-hdr", ui.Box { justify: .SpaceBetween, align: .Center }) { mut v =>
-            v.row("crit-root-left", ui.Box { w: .Hug, gap: 6.0, align: .Center }) { mut v =>
-                v.text("crit-lbl-1", "Match", st_sec)
-                v.button_styled("root-op", s.root_group.bool_op.label(), st_op, Msg.CycleRootBoolOp)
-                v.text("crit-lbl-2", "of these rules", st_sec)
+            v.row("crit-root-left", ui.Box { w: .Hug, gap: 8.0, align: .Center }) { mut v =>
+                v.text("crit-lbl", "Match", st_sec)
+                draw_bool_segment(
+                    "root-seg",
+                    s.root_group.bool_op,
+                    p,
+                    mut v,
+                    Msg.SetRootBoolOp { op: .All },
+                    Msg.SetRootBoolOp { op: .Any },
+                    Msg.SetRootBoolOp { op: .None },
+                )
             }
             v.row("crit-root-actions", ui.Box { w: .Hug, gap: 6.0, align: .Center }) { mut v =>
                 v.button_styled("btn-add-rule", "+ Rule", st_btn, Msg.AddRootRule)
-                v.button_styled("btn-add-group", "+ OR / AND group", st_btn, Msg.AddSubgroup)
+                v.button_styled("btn-add-group", "+ OR Group", st_btn, Msg.AddSubgroup)
             }
         }
 
         // Root rules
         for i in 0..s.root_group.rules.len() {
-            draw_rule_row(s.root_group.id, s.root_group.rules[i], p, "r-$i", mut v)
+            draw_rule_row(s.root_group.id, s.root_group.rules[i], p, p.bg, "r-$i", mut v)
         }
 
-        // Subgroups (hairline left connector, zero nested card borders)
+        // Subgroups (subtle tinted container, zero nested-card clutter)
         for gi in 0..s.root_group.subgroups.len() {
             let sub = s.root_group.subgroups[gi]
-            v.row("sub-$gi", ui.Box { gap: 10.0, pad: ui.Insets.xy(4.0, 4.0) }) { mut v =>
-                v.rect("sub-rail-$gi", ui.Box { w: .Fixed { pt: 2.0 }, h: .Fill, style: st_rail })
-                v.col("sub-body-$gi", ui.Box { gap: 6.0 }) { mut v =>
-                    v.row("sub-hdr-$gi", ui.Box { justify: .SpaceBetween, align: .Center }) { mut v =>
-                        v.row("sub-hdr-l-$gi", ui.Box { w: .Hug, gap: 6.0, align: .Center }) { mut v =>
-                            v.text("sub-l1-$gi", "Match", st_sec)
-                            v.button_styled("sub-op-$gi", sub.bool_op.label(), st_op, Msg.CycleSubgroupBoolOp { group_id: sub.id })
-                            v.text("sub-l2-$gi", "in group", st_sec)
-                        }
-                        v.row("sub-hdr-r-$gi", ui.Box { w: .Hug, gap: 4.0, align: .Center }) { mut v =>
-                            v.button_styled("sub-add-$gi", "+ Rule", st_btn, Msg.AddRuleToSubgroup { group_id: sub.id })
-                            v.button_styled("sub-rm-$gi", "Remove", st_ghost, Msg.RemoveSubgroup { group_id: sub.id })
-                        }
+            v.col("sub-$gi", ui.Box { gap: 8.0, style: st_sub_box }) { mut v =>
+                v.row("sub-hdr-$gi", ui.Box { justify: .SpaceBetween, align: .Center }) { mut v =>
+                    v.row("sub-hdr-l-$gi", ui.Box { w: .Hug, gap: 8.0, align: .Center }) { mut v =>
+                        v.text("sub-l1-$gi", "Match", st_sec)
+                        draw_bool_segment(
+                            "sub-seg-$gi",
+                            sub.bool_op,
+                            p,
+                            mut v,
+                            Msg.SetSubgroupBoolOp { group_id: sub.id, op: .All },
+                            Msg.SetSubgroupBoolOp { group_id: sub.id, op: .Any },
+                            Msg.SetSubgroupBoolOp { group_id: sub.id, op: .None },
+                        )
                     }
-                    for ri in 0..sub.rules.len() {
-                        draw_rule_row(sub.id, sub.rules[ri], p, "sg-$gi-r-$ri", mut v)
+                    v.row("sub-hdr-r-$gi", ui.Box { w: .Hug, gap: 6.0, align: .Center }) { mut v =>
+                        v.button_styled("sub-add-$gi", "+ Rule", st_btn, Msg.AddRuleToSubgroup { group_id: sub.id })
+                        v.button_styled("sub-rm-$gi", "Remove", st_ghost_sub, Msg.RemoveSubgroup { group_id: sub.id })
                     }
+                }
+                for ri in 0..sub.rules.len() {
+                    draw_rule_row(sub.id, sub.rules[ri], p, p.surface_subtle, "sg-$gi-r-$ri", mut v)
                 }
             }
         }
     }
 }
 
-priv fn draw_rule_row(group_id: u64, rule: CriterionRule, p: Palette, key_prefix: str, mut v: ui.View<Msg>) {
+priv fn draw_rule_row(group_id: u64, rule: CriterionRule, p: Palette, surface: ui.Color, key_prefix: str, mut v: ui.View<Msg>) {
     let st_pill = v.style(style_pill_neutral(p))
     let st_field = v.style(style_field(p))
-    let st_ghost = v.style(style_btn_ghost(p))
-    let st_on = v.style(style_pill_active(p))
+    let st_ghost = v.style(style_btn_ghost(p, surface))
 
     v.row(key_prefix, ui.Box { gap: 6.0, align: .Center }) { mut v =>
-        v.button_styled(
-            "$key_prefix-en",
-            if rule.enabled { "On" } else { "Off" },
-            if rule.enabled { st_on } else { st_ghost },
-            Msg.ToggleRuleEnabled { group_id: group_id, rule_id: rule.id },
-        )
         v.button_styled(
             "$key_prefix-fld",
             rule.field.label(),
@@ -792,9 +912,9 @@ priv fn draw_rule_row(group_id: u64, rule: CriterionRule, p: Palette, key_prefix
         )
         v.field(
             "$key_prefix-val",
-            "Value...",
+            "Value",
             rule.value,
-            ui.FieldSpec { h: .Fixed { pt: 28.0 }, style: st_field },
+            ui.FieldSpec { h: .Fixed { pt: 30.0 }, style: st_field },
         ) { move val => Msg.SetRuleValue { group_id: group_id, rule_id: rule.id, value: move val } }
         v.button_styled(
             "$key_prefix-rm",
@@ -806,56 +926,86 @@ priv fn draw_rule_row(group_id: u64, rule: CriterionRule, p: Palette, key_prefix
 }
 
 priv fn draw_scopes_and_filter_bar(s: AppState, p: Palette, mut v: ui.View<Msg>) {
-    let st_wrap = v.style(ui.Style { pad: ui.Insets.xy(16.0, 8.0) })
+    let st_wrap = v.style(ui.Style { pad: ui.Insets { left: 20.0, top: 4.0, right: 20.0, bottom: 10.0, specified: true } })
     let st_sec = v.style(ui.Style { color: .Some(p.muted_fg), font: font_section() })
     let st_scope = v.style(style_pill_neutral(p))
     let st_excl = v.style(style_pill_exclude(p))
     let st_field = v.style(style_field(p))
     let st_btn = v.style(style_btn_outline(p))
+    let st_ghost = v.style(style_btn_ghost(p, p.bg))
+    let st_active = v.style(style_pill_active(p))
 
-    v.col("scopes-wrap", ui.Box { gap: 6.0, style: st_wrap }) { mut v =>
-        v.row("scope-row", ui.Box { gap: 6.0, align: .Center }) { mut v =>
-            v.text("scope-lbl", "In", st_sec)
-            for i in 0..s.search_scopes.len() {
-                v.button_styled("sc-$i", "${s.search_scopes[i]} ×", st_scope, Msg.RemoveScope { idx: i })
-            }
-            v.field("sc-in", "Add folder (~, /Users/...)", s.new_scope_input, ui.FieldSpec { w: .Fixed { pt: 165.0 }, h: .Fixed { pt: 26.0 }, style: st_field }) { move val =>
-                Msg.SetNewScopeInput { value: move val }
-            }
-            v.button_styled("sc-add", "+", st_btn, Msg.AddScope)
+    v.col("scopes-wrap", ui.Box { gap: 8.0, style: st_wrap }) { mut v =>
+        v.row("scope-row", ui.Box { justify: .SpaceBetween, align: .Center }) { mut v =>
+            v.row("scope-left", ui.Box { w: .Hug, gap: 6.0, align: .Center }) { mut v =>
+                v.text("scope-lbl", "In", st_sec)
+                for i in 0..s.search_scopes.len() {
+                    v.button_styled("sc-$i", "${s.search_scopes[i]} ×", st_scope, Msg.RemoveScope { idx: i })
+                }
+                v.button_styled("sc-tog", "+", st_ghost, Msg.ToggleScopeEditor)
 
-            v.text("excl-lbl", "Exclude", st_sec)
-            for i in 0..s.exclude_paths.len() {
-                v.button_styled("ex-$i", "${s.exclude_paths[i]} ×", st_excl, Msg.RemoveExclude { idx: i })
+                v.text("excl-lbl", "Exclude", st_sec)
+                for i in 0..s.exclude_paths.len() {
+                    v.button_styled("ex-$i", "${s.exclude_paths[i]} ×", st_excl, Msg.RemoveExclude { idx: i })
+                }
+                v.button_styled("ex-tog", "+", st_ghost, Msg.ToggleExcludeEditor)
             }
-            v.field("ex-in", "Exclude path", s.new_exclude_input, ui.FieldSpec { w: .Fixed { pt: 140.0 }, h: .Fixed { pt: 26.0 }, style: st_field }) { move val =>
-                Msg.SetNewExcludeInput { value: move val }
-            }
-            v.button_styled("ex-add", "+", st_btn, Msg.AddExclude)
+
+            let pf_on = s.show_post_filter || !s.post_filter.pattern.is_empty()
+            v.button_styled(
+                "pf-tog",
+                if pf_on { "Filter active" } else { "Filter results" },
+                if pf_on { st_active } else { st_ghost },
+                Msg.TogglePostFilterBar,
+            )
         }
 
-        v.row("post-filter-row", ui.Box { gap: 6.0, align: .Center }) { mut v =>
-            v.button_styled("pf-mode", s.post_filter.mode.label(), st_scope, Msg.CyclePostFilterMode)
-            v.field(
-                "pf-pat",
-                "Post-query filter (substring or regex on filename/path)",
-                s.post_filter.pattern,
-                ui.FieldSpec { h: .Fixed { pt: 26.0 }, style: st_field },
-            ) { move val => Msg.SetPostFilterPattern { value: move val } }
+        if s.show_scope_editor {
+            v.row("sc-edit-row", ui.Box { gap: 6.0, align: .Center }) { mut v =>
+                v.field("sc-in", "Folder path (~/Documents)", s.new_scope_input, ui.FieldSpec { w: .Fixed { pt: 220.0 }, h: .Fixed { pt: 28.0 }, style: st_field }) { move val =>
+                    Msg.SetNewScopeInput { value: move val }
+                }
+                v.button_styled("sc-add", "Add", st_btn, Msg.AddScope)
+                v.button_styled("sc-p1", "~/Desktop", st_scope, Msg.AddQuickScope { path: "~/Desktop" })
+                v.button_styled("sc-p2", "~/Documents", st_scope, Msg.AddQuickScope { path: "~/Documents" })
+                v.button_styled("sc-p3", "~/Downloads", st_scope, Msg.AddQuickScope { path: "~/Downloads" })
+                v.button_styled("sc-p4", "~/Sites", st_scope, Msg.AddQuickScope { path: "~/Sites" })
+            }
+        }
+
+        if s.show_exclude_editor {
+            v.row("ex-edit-row", ui.Box { gap: 6.0, align: .Center }) { mut v =>
+                v.field("ex-in", "Path to exclude (~/Library)", s.new_exclude_input, ui.FieldSpec { w: .Fixed { pt: 240.0 }, h: .Fixed { pt: 28.0 }, style: st_field }) { move val =>
+                    Msg.SetNewExcludeInput { value: move val }
+                }
+                v.button_styled("ex-add", "Exclude", st_btn, Msg.AddExclude)
+            }
+        }
+
+        if s.show_post_filter || !s.post_filter.pattern.is_empty() {
+            v.row("post-filter-row", ui.Box { gap: 6.0, align: .Center }) { mut v =>
+                v.button_styled("pf-mode", s.post_filter.mode.label(), st_scope, Msg.CyclePostFilterMode)
+                v.field(
+                    "pf-pat",
+                    "Filter filename or path",
+                    s.post_filter.pattern,
+                    ui.FieldSpec { h: .Fixed { pt: 28.0 }, style: st_field },
+                ) { move val => Msg.SetPostFilterPattern { value: move val } }
+            }
         }
     }
 }
 
 priv fn draw_results_area(s: AppState, p: Palette, mut v: ui.View<Msg>) {
-    let st_err = v.style(ui.Style { bg: .Some(p.badge_excl_bg), color: .Some(p.badge_excl_fg), pad: ui.Insets.xy(16.0, 10.0), font: font_small() })
-    let st_empty_wrap = v.style(ui.Style { pad: ui.Insets.all(32.0) })
+    let st_err = v.style(ui.Style { bg: .Some(p.badge_excl_bg), color: .Some(p.badge_excl_fg), pad: ui.Insets.xy(20.0, 10.0), font: font_small_medium() })
+    let st_empty_wrap = v.style(ui.Style { pad: ui.Insets.all(40.0) })
     let st_empty_title = v.style(ui.Style { color: .Some(p.fg), font: font_medium() })
     let st_empty_sub = v.style(ui.Style { color: .Some(p.muted_fg), font: font_small() })
     let st_primary = v.style(style_btn_primary(p))
-    let st_th_row = v.style(ui.Style { bg: .Some(p.sidebar), pad: ui.Insets.xy(16.0, 6.0) })
+    let st_th_row = v.style(ui.Style { bg: .Some(p.sidebar), pad: ui.Insets.xy(20.0, 7.0) })
     let st_th = v.style(ui.Style { color: .Some(p.muted_fg), font: font_section() })
-    let st_row = v.style(ui.Style { hover_bg: .Some(p.accent_hover), pad: ui.Insets.xy(16.0, 7.0) })
-    let st_row_sel = v.style(ui.Style { bg: .Some(p.highlight_bg), hover_bg: .Some(p.highlight_bg), pad: ui.Insets.xy(16.0, 7.0) })
+    let st_row = v.style(ui.Style { bg: .Some(p.bg), hover_bg: .Some(p.accent_hover), pad: ui.Insets.xy(20.0, 8.0) })
+    let st_row_sel = v.style(ui.Style { bg: .Some(p.highlight_bg), hover_bg: .Some(p.highlight_bg), pad: ui.Insets.xy(20.0, 8.0) })
     let st_name = v.style(ui.Style { color: .Some(p.fg), font: font_medium() })
     let st_path = v.style(ui.Style { color: .Some(p.muted_fg), font: font_mono() })
     let st_ext = v.style(ui.Style { color: .Some(p.muted_fg), font: font_section() })
@@ -865,27 +1015,26 @@ priv fn draw_results_area(s: AppState, p: Palette, mut v: ui.View<Msg>) {
     }
 
     if !s.has_searched {
-        v.col("empty-initial", ui.Box { w: .Fill, h: .Fill, gap: 8.0, align: .Center, justify: .Center, style: st_empty_wrap }) { mut v =>
-            v.text("ei-title", "Ready to search Spotlight", st_empty_title)
-            v.text("ei-sub", "Type a quick query, add AND/OR rules, or click a template on the left.", st_empty_sub)
+        v.col("empty-initial", ui.Box { w: .Fill, h: .Fill, gap: 10.0, align: .Center, justify: .Center, style: st_empty_wrap }) { mut v =>
+            v.text("ei-title", "No search run", st_empty_title)
             v.button_styled("ei-btn", "Run search", st_primary, Msg.RunSearch)
         }
         return
     }
 
     if s.results.is_empty() {
-        v.col("empty-none", ui.Box { w: .Fill, h: .Fill, gap: 8.0, align: .Center, justify: .Center, style: st_empty_wrap }) { mut v =>
+        v.col("empty-none", ui.Box { w: .Fill, h: .Fill, gap: 10.0, align: .Center, justify: .Center, style: st_empty_wrap }) { mut v =>
             v.text("en-title", "No matching files", st_empty_title)
-            v.text("en-sub", "Try relaxing a rule, removing an exclusion, or clearing the post-query filter.", st_empty_sub)
+            v.text("en-sub", "Adjust rules, scopes, or exclusions.", st_empty_sub)
         }
         return
     }
 
     // Dense Attio table header
-    v.row("res-th", ui.Box { gap: 12.0, style: st_th_row }) { mut v =>
-        v.text("th-name", "Name", st_th)
-        v.text("th-path", "Location", st_th)
-        v.text("th-ext", "Kind", st_th)
+    v.row("res-th", ui.Box { gap: 12.0, align: .Center, style: st_th_row }) { mut v =>
+        v.col("th-c1", ui.Box { w: .Fill }) { mut v => v.text("th-name", "Name", st_th) }
+        v.col("th-c2", ui.Box { w: .Fixed { pt: 240.0 } }) { mut v => v.text("th-path", "Folder", st_th) }
+        v.col("th-c3", ui.Box { w: .Fixed { pt: 56.0 } }) { mut v => v.text("th-ext", "Type", st_th) }
     }
     draw_hline(p, "res-th-sep", mut v)
 
@@ -894,12 +1043,13 @@ priv fn draw_results_area(s: AppState, p: Palette, mut v: ui.View<Msg>) {
             let item = s.results[i]
             let is_sel = if s.selected_idx is .Some(si) { si == i } else { false }
             let row_st = if is_sel { st_row_sel } else { st_row }
+            let short_dir = shorten_home(item.parent_dir, s.home_dir)
+            let kind_lbl = if item.ext.is_empty() { "file" } else { item.ext.clone() }
             v.row("res-$i", ui.Box { gap: 12.0, align: .Center, style: row_st }) { mut v =>
                 v.on_click(Msg.SelectResult { idx: i })
-                v.text("rn-$i", item.name, st_name)
-                v.text("rp-$i", item.parent_dir, st_path)
-                let kind_lbl = if item.ext.is_empty() { "file" } else { item.ext.clone() }
-                v.text("re-$i", kind_lbl, st_ext)
+                v.col("rc1-$i", ui.Box { w: .Fill }) { mut v => v.text("rn-$i", item.name, st_name) }
+                v.col("rc2-$i", ui.Box { w: .Fixed { pt: 240.0 } }) { mut v => v.text("rp-$i", short_dir, st_path) }
+                v.col("rc3-$i", ui.Box { w: .Fixed { pt: 56.0 } }) { mut v => v.text("re-$i", kind_lbl, st_ext) }
             }
             draw_hline(p, "rsep-$i", mut v)
         }
@@ -907,47 +1057,58 @@ priv fn draw_results_area(s: AppState, p: Palette, mut v: ui.View<Msg>) {
 }
 
 priv fn draw_preview_pane(s: AppState, p: Palette, mut v: ui.View<Msg>) {
-    let st_wrap = v.style(ui.Style { bg: .Some(p.sidebar), pad: ui.Insets.xy(14.0, 12.0) })
+    let st_wrap = v.style(ui.Style { bg: .Some(p.sidebar) })
+    let st_pv_hdr = v.style(ui.Style { pad: ui.Insets { left: 16.0, top: 34.0, right: 14.0, bottom: 10.0, specified: true } })
+    let st_pv_body = v.style(ui.Style { pad: ui.Insets.xy(16.0, 12.0) })
     let st_title = v.style(ui.Style { color: .Some(p.fg), font: font_title() })
     let st_path = v.style(ui.Style { color: .Some(p.muted_fg), font: font_mono() })
     let st_sec = v.style(ui.Style { color: .Some(p.muted_fg), font: font_section() })
     let st_btn = v.style(style_btn_outline(p))
     let st_primary = v.style(style_btn_primary(p))
-    let st_ghost = v.style(style_btn_ghost(p))
+    let st_ghost = v.style(style_btn_ghost(p, p.sidebar))
     let st_hit = v.style(style_pill_active(p))
+    let st_hit_txt = v.style(ui.Style { color: .Some(p.highlight_fg), font: font_section() })
     let st_line = v.style(ui.Style { color: .Some(p.fg), pad: ui.Insets.xy(6.0, 2.5), font: font_mono() })
     let st_line_hit = v.style(ui.Style { bg: .Some(p.highlight_bg), color: .Some(p.highlight_fg), radius: 4.0, pad: ui.Insets.xy(6.0, 2.5), font: font_mono() })
 
-    v.col("preview-pane", ui.Box { w: .Fixed { pt: 340.0 }, h: .Fill, gap: 10.0, style: st_wrap }) { mut v =>
+    v.col("preview-pane", ui.Box { w: .Fixed { pt: 360.0 }, h: .Fill, style: st_wrap }) { mut v =>
         if s.selected_idx is .Some(i) && i < s.results.len() {
             let item = s.results[i]
-            v.row("pv-top", ui.Box { justify: .SpaceBetween, align: .Center }) { mut v =>
+            let short_path = shorten_home(item.path, s.home_dir)
+            v.row("pv-top", ui.Box { justify: .SpaceBetween, align: .Center, style: st_pv_hdr }) { mut v =>
                 v.text("pv-name", item.name, st_title)
                 v.button_styled("pv-close", "×", st_ghost, Msg.ClosePreview)
             }
-            v.text("pv-path", item.path, st_path)
-            v.row("pv-actions", ui.Box { gap: 6.0 }) { mut v =>
-                v.button_styled("pv-open", "Open", st_primary, Msg.OpenSelectedFile)
-                v.button_styled("pv-reveal", "Reveal in Finder", st_btn, Msg.RevealSelectedFile)
-            }
+            draw_hline(p, "pv-top-sep", mut v)
 
-            draw_hline(p, "pv-sep", mut v)
-
-            if s.preview is .Some(pv) {
-                v.row("pv-meta", ui.Box { justify: .SpaceBetween, align: .Center }) { mut v =>
-                    v.text("pv-src", "Text preview (${pv.source})", st_sec)
-                    if pv.match_count > 0u64 {
-                        v.text("pv-hits", "${pv.match_count} matches", st_hit)
-                    }
+            v.col("pv-body", ui.Box { w: .Fill, h: .Fill, gap: 10.0, style: st_pv_body }) { mut v =>
+                v.text("pv-path", short_path, st_path)
+                v.row("pv-actions", ui.Box { gap: 8.0 }) { mut v =>
+                    v.button_styled("pv-open", "Open", st_primary, Msg.OpenSelectedFile)
+                    v.button_styled("pv-reveal", "Reveal in Finder", st_btn, Msg.RevealSelectedFile)
                 }
-                if pv.lines.is_empty() {
-                    v.text("pv-empty", pv.status, st_sec)
-                } else {
-                    v.scroll("pv-lines", ui.Box { w: .Fill, h: .Fill, gap: 2.0 }) { mut v =>
-                        for li in 0..pv.lines.len() {
-                            let sn = pv.lines[li]
-                            let st = if sn.matched { st_line_hit } else { st_line }
-                            v.text("pvl-$li", "${sn.line_no}  ${sn.text}", st)
+
+                draw_hline(p, "pv-sep", mut v)
+
+                if s.preview is .Some(pv) {
+                    v.row("pv-meta", ui.Box { justify: .SpaceBetween, align: .Center }) { mut v =>
+                        v.text("pv-src", pv.source, st_sec)
+                        if pv.match_count > 0u64 {
+                            let m_unit = if pv.match_count == 1u64 { "match" } else { "matches" }
+                            v.row("pv-hits-pill", ui.Box { w: .Hug, style: st_hit }) { mut v =>
+                                v.text("pv-hits", "${pv.match_count} $m_unit", st_hit_txt)
+                            }
+                        }
+                    }
+                    if pv.lines.is_empty() {
+                        v.text("pv-empty", pv.status, st_sec)
+                    } else {
+                        v.scroll("pv-lines", ui.Box { w: .Fill, h: .Fill, gap: 2.0 }) { mut v =>
+                            for li in 0..pv.lines.len() {
+                                let sn = pv.lines[li]
+                                let st = if sn.matched { st_line_hit } else { st_line }
+                                v.text("pvl-$li", "${sn.line_no}  ${sn.text}", st)
+                            }
                         }
                     }
                 }
