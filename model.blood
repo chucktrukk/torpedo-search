@@ -90,6 +90,19 @@ pub enum RelOp {
     WithinLastDays
 }
 
+pub fn CriterionField.placeholder(v: CriterionField) -> str {
+    match v {
+        .Name => "File name (e.g. invoice, Q4)"
+        .TextContent => "Word or phrase inside file"
+        .Kind => "pdf, image, video, audio, doc"
+        .Extension => "File extension (e.g. pdf, md)"
+        .Tag => "Tag name (or * for any tag)"
+        .ModifiedDate => "Days ago (e.g. 7, today, week)"
+        .FileSizeKb => "Size in KB (e.g. 1024 = 1 MB)"
+        .AnyAttribute => "Any text or metadata"
+    }
+}
+
 pub fn RelOp.label(v: RelOp) -> str {
     match v {
         .Contains => "contains"
@@ -97,9 +110,9 @@ pub fn RelOp.label(v: RelOp) -> str {
         .IsNot => "is not"
         .BeginsWith => "starts with"
         .EndsWith => "ends with"
-        .GreaterThan => "is greater than"
-        .LessThan => "is less than"
-        .WithinLastDays => "within last (days)"
+        .GreaterThan => "is larger than"
+        .LessThan => "is smaller than"
+        .WithinLastDays => "in the last (days)"
     }
 }
 

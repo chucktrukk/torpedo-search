@@ -53,6 +53,22 @@ pub fn kind_to_uti(kind_raw: str) -> str {
     }
 }
 
+pub fn human_date_label(val_raw: str) -> str {
+    let v = ascii_lower(val_raw.trim())
+    if v == "today" { return "Modified today" }
+    if v == "yesterday" { return "Modified yesterday" }
+    if v == "thisweek" || v == "week" { return "Modified this week" }
+    if v == "lastweek" { return "Modified in last 7 days" }
+    if v == "thismonth" || v == "month" { return "Modified this month" }
+    if v == "lastmonth" { return "Modified in last 30 days" }
+    if v == "thisyear" || v == "year" { return "Modified this year" }
+    if v.ends_with("d") && v.len() > 1u64 {
+        let num_str = v[0..(v.len() - 1u64)].clone()
+        return "Modified in last $num_str days"
+    }
+    "Modified: $val_raw"
+}
+
 pub fn date_macro_to_clause(val_raw: str) -> Option<str> {
     let v = ascii_lower(val_raw.trim())
     if v == "today" {
@@ -180,21 +196,27 @@ pub fn parse_quick_query(input: str) -> ParsedQuickQuery {
             if key == "kind" || key == "type" {
                 let uti = escape_md_string(kind_to_uti(val))
                 clause = "kMDItemContentTypeTree == \"$uti\""
+                label = if negated { "Not $val files" } else { "Kind: $val" }
             } else if key == "ext" {
                 let clean = if val.starts_with(".") { val[1..val.len()].clone() } else { val.clone() }
                 let e = escape_md_string(clean)
                 clause = "kMDItemFSName == \"*.$e\"c"
+                label = if negated { "Not .$clean" } else { ".$clean files" }
             } else if key == "name" || key == "file" {
                 clause = "(kMDItemFSName == \"*$esc*\"cd || kMDItemDisplayName == \"*$esc*\"cd)"
+                label = if negated { "Name not \"$val\"" } else { "Name: $val" }
                 if !negated { highlights.push(val.clone()) }
             } else if key == "content" || key == "text" {
                 clause = "kMDItemTextContent == \"*$esc*\"cd"
+                label = if negated { "Without \"$val\"" } else { "Contains \"$val\"" }
                 if !negated { highlights.push(val.clone()) }
             } else if key == "tag" || key == "tags" {
                 clause = "kMDItemUserTags == \"$esc\"cd"
+                label = if negated { "Not tagged $val" } else { "Tag: $val" }
             } else if key == "modified" || key == "mod" || key == "in" || key == "date" {
                 if date_macro_to_clause(val) is .Some(dc) {
                     clause = move dc
+                    label = human_date_label(val)
                 } else {
                     clause = "kMDItemTextContent == \"*$esc*\"cd"
                 }

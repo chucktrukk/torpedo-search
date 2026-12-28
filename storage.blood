@@ -6,8 +6,15 @@ pub fn default_templates() -> Vec<SearchTemplate> {
     [
         SearchTemplate {
             name: "Recent Files"
-            quick_query: "modified:7d"
-            root_group: CriteriaGroup { id: 1u64, bool_op: .All, rules: [], subgroups: [] }
+            quick_query: ""
+            root_group: CriteriaGroup {
+                id: 1u64
+                bool_op: .All
+                rules: [
+                    CriterionRule { id: 2u64, field: .ModifiedDate, op: .WithinLastDays, value: "7" }
+                ]
+                subgroups: []
+            }
             search_scopes: ["~"]
             exclude_paths: ["~/Library"]
             active_tags: []

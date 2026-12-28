@@ -43,23 +43,19 @@ priv fn render_screenshot(mode: str, out_path: str) -> u8 needs { MdBridge, std.
         let _ = reduce_pure(mut st, move Msg.ApplyTemplate { idx: 1u64 })
     } else if mode == "groups" {
         st.active_title = "Q4 Docs & Notes"
-        st.quick_query = "modified:7d"
-        let _ = reduce_pure(mut st, move Msg.SetRuleValue { group_id: 1u64, rule_id: 2u64, value: "torpedo" })
+        st.quick_query = ""
+        st.root_group.rules[0] = CriterionRule { id: 2u64, field: .Name, op: .Contains, value: "torpedo" }
+        let _ = reduce_pure(mut st, move Msg.AddRootRule)
+        let r2_id = st.root_group.rules[1].id
+        st.root_group.rules[1] = CriterionRule { id: r2_id, field: .ModifiedDate, op: .WithinLastDays, value: "7" }
         let _ = reduce_pure(mut st, move Msg.AddSubgroup)
         let sub_id = st.root_group.subgroups[0].id
         let sub_r1 = st.root_group.subgroups[0].rules[0].id
-        let _ = reduce_pure(mut st, move Msg.CycleRuleField { group_id: sub_id, rule_id: sub_r1 })
-        let _ = reduce_pure(mut st, move Msg.CycleRuleField { group_id: sub_id, rule_id: sub_r1 })
-        let _ = reduce_pure(mut st, move Msg.CycleRuleField { group_id: sub_id, rule_id: sub_r1 })
-        let _ = reduce_pure(mut st, move Msg.SetRuleValue { group_id: sub_id, rule_id: sub_r1, value: "blood" })
+        st.root_group.subgroups[0].rules[0] = CriterionRule { id: sub_r1, field: .Extension, op: .Is, value: "blood" }
         let _ = reduce_pure(mut st, move Msg.AddRuleToSubgroup { group_id: sub_id })
         let sub_r2 = st.root_group.subgroups[0].rules[1].id
-        let _ = reduce_pure(mut st, move Msg.CycleRuleField { group_id: sub_id, rule_id: sub_r2 })
-        let _ = reduce_pure(mut st, move Msg.CycleRuleField { group_id: sub_id, rule_id: sub_r2 })
-        let _ = reduce_pure(mut st, move Msg.CycleRuleField { group_id: sub_id, rule_id: sub_r2 })
-        let _ = reduce_pure(mut st, move Msg.SetRuleValue { group_id: sub_id, rule_id: sub_r2, value: "md" })
+        st.root_group.subgroups[0].rules[1] = CriterionRule { id: sub_r2, field: .Extension, op: .Is, value: "md" }
         st.search_scopes = ["~/Sites/torpedo-search", "~/Sites/houdahspot-re"]
-        st.show_raw_query = true
         recompute_query_preview(mut st)
     } else {
         st.search_scopes = ["~/Sites/torpedo-search"]

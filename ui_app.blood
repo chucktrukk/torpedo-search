@@ -74,12 +74,12 @@ pub struct AppState {
     pub active_title: str = "Recent Files"
     pub next_id: u64 = 100u64
 
-    pub quick_query: str = "modified:7d"
+    pub quick_query: str = ""
     pub root_group: CriteriaGroup = CriteriaGroup {
         id: 1u64
         bool_op: .All
         rules: [
-            CriterionRule { id: 2u64, field: .Name, op: .Contains, value: "" }
+            CriterionRule { id: 2u64, field: .ModifiedDate, op: .WithinLastDays, value: "7" }
         ]
         subgroups: []
     }
@@ -178,6 +178,24 @@ priv fn remove_str_at(xs: Vec<str>, idx: u64) -> Vec<str> {
         if i != idx { out.push(xs[i].clone()) }
     }
     out
+}
+
+priv fn human_folder_label(p: str) -> str {
+    if p == "~" { return "Home" }
+    if p == "~/Library" { return "Library" }
+    if p == "~/Desktop" { return "Desktop" }
+    if p == "~/Documents" { return "Documents" }
+    if p == "~/Downloads" { return "Downloads" }
+    if p == "~/Sites" { return "Sites" }
+    p.clone()
+}
+
+priv fn connector_word(op: BoolOp) -> str {
+    match op {
+        .All => "AND"
+        .Any => "OR"
+        .None => "NOT"
+    }
 }
 
 priv fn shorten_home(path: str, home: str) -> str {
@@ -857,7 +875,7 @@ priv fn draw_quick_search_bar(s: AppState, p: Palette, mut v: ui.View<Msg>) {
     v.col("quick-wrap", ui.Box { gap: 8.0, style: st_wrap }) { mut v =>
         v.field(
             "quick-input",
-            "Search files, content, or kind:pdf modified:7d",
+            "Search files by name or text inside...",
             s.quick_query,
             ui.FieldSpec { h: .Fixed { pt: 36.0 }, style: st_field },
         ) { move val => Msg.SetQuickQuery { value: move val } }
@@ -896,9 +914,9 @@ priv fn draw_bool_segment(
     let st_off = v.style(ui.Style { bg: .Some(p.muted), hover_bg: .Some(p.sidebar_active), color: .Some(p.muted_fg), radius: 4.5, pad: ui.Insets.xy(8.0, 3.0), font: font_small() })
 
     v.row(key_prefix, ui.Box { w: .Hug, gap: 2.0, align: .Center, style: st_wrap }) { mut v =>
-        v.button_styled("$key_prefix-all", "All", if current is .All { st_on } else { st_off }, on_all.clone())
-        v.button_styled("$key_prefix-any", "Any", if current is .Any { st_on } else { st_off }, on_any.clone())
-        v.button_styled("$key_prefix-none", "None", if current is .None { st_on } else { st_off }, on_none.clone())
+        v.button_styled("$key_prefix-all", "All (AND)", if current is .All { st_on } else { st_off }, on_all.clone())
+        v.button_styled("$key_prefix-any", "Any (OR)", if current is .Any { st_on } else { st_off }, on_any.clone())
+        v.button_styled("$key_prefix-none", "None (NOT)", if current is .None { st_on } else { st_off }, on_none.clone())
     }
 }
 
@@ -930,18 +948,24 @@ priv fn draw_criteria_builder(s: AppState, p: Palette, mut v: ui.View<Msg>) {
             }
         }
 
-        // Root rules
+        // Root rules with clear Where / AND / OR / NOT row connectors
         for i in 0..s.root_group.rules.len() {
-            draw_rule_row(s.root_group.id, s.root_group.rules[i], p, p.bg, "r-$i", mut v)
+            let conn = if i == 0u64 {
+                if s.root_group.bool_op is .None { "NOT" } else { "Where" }
+            } else {
+                connector_word(s.root_group.bool_op)
+            }
+            draw_rule_row(s.root_group.id, s.root_group.rules[i], conn, p, p.bg, "r-$i", mut v)
         }
 
-        // Subgroups (subtle tinted container, zero nested-card clutter)
+        // Subgroups (subtle tinted container with explicit parent connector)
         for gi in 0..s.root_group.subgroups.len() {
             let sub = s.root_group.subgroups[gi]
             v.col("sub-$gi", ui.Box { gap: 8.0, style: st_sub_box }) { mut v =>
                 v.row("sub-hdr-$gi", ui.Box { justify: .SpaceBetween, align: .Center }) { mut v =>
                     v.row("sub-hdr-l-$gi", ui.Box { w: .Hug, gap: 8.0, align: .Center }) { mut v =>
-                        v.text("sub-l1-$gi", "Match", st_sec)
+                        let parent_conn = connector_word(s.root_group.bool_op)
+                        v.text("sub-l1-$gi", "$parent_conn match", st_sec)
                         draw_bool_segment(
                             "sub-seg-$gi",
                             sub.bool_op,
@@ -958,34 +982,43 @@ priv fn draw_criteria_builder(s: AppState, p: Palette, mut v: ui.View<Msg>) {
                     }
                 }
                 for ri in 0..sub.rules.len() {
-                    draw_rule_row(sub.id, sub.rules[ri], p, p.surface_subtle, "sg-$gi-r-$ri", mut v)
+                    let sconn = if ri == 0u64 {
+                        if sub.bool_op is .None { "NOT" } else { "Where" }
+                    } else {
+                        connector_word(sub.bool_op)
+                    }
+                    draw_rule_row(sub.id, sub.rules[ri], sconn, p, p.surface_subtle, "sg-$gi-r-$ri", mut v)
                 }
             }
         }
     }
 }
 
-priv fn draw_rule_row(group_id: u64, rule: CriterionRule, p: Palette, surface: ui.Color, key_prefix: str, mut v: ui.View<Msg>) {
-    let st_pill = v.style(style_pill_neutral(p))
+priv fn draw_rule_row(group_id: u64, rule: CriterionRule, conn: str, p: Palette, surface: ui.Color, key_prefix: str, mut v: ui.View<Msg>) {
+    let st_sel = v.style(style_btn_outline(p))
     let st_field = v.style(style_field(p))
     let st_ghost = v.style(style_btn_ghost(p, surface))
+    let st_conn = v.style(ui.Style { color: .Some(p.muted_fg), font: font_section() })
 
     v.row(key_prefix, ui.Box { gap: 6.0, align: .Center }) { mut v =>
+        v.col("$key_prefix-c", ui.Box { w: .Fixed { pt: 44.0 } }) { mut v =>
+            v.text("$key_prefix-ct", conn, st_conn)
+        }
         v.button_styled(
             "$key_prefix-fld",
-            rule.field.label(),
-            st_pill,
+            "${rule.field.label()} ▾",
+            st_sel,
             Msg.CycleRuleField { group_id: group_id, rule_id: rule.id },
         )
         v.button_styled(
             "$key_prefix-op",
-            rule.op.label(),
-            st_pill,
+            "${rule.op.label()} ▾",
+            st_sel,
             Msg.CycleRuleOp { group_id: group_id, rule_id: rule.id },
         )
         v.field(
             "$key_prefix-val",
-            "Value",
+            rule.field.placeholder(),
             rule.value,
             ui.FieldSpec { h: .Fixed { pt: 30.0 }, style: st_field },
         ) { move val => Msg.SetRuleValue { group_id: group_id, rule_id: rule.id, value: move val } }
@@ -1011,17 +1044,19 @@ priv fn draw_scopes_and_filter_bar(s: AppState, p: Palette, mut v: ui.View<Msg>)
     v.col("scopes-wrap", ui.Box { gap: 8.0, style: st_wrap }) { mut v =>
         v.row("scope-row", ui.Box { justify: .SpaceBetween, align: .Center }) { mut v =>
             v.row("scope-left", ui.Box { w: .Hug, gap: 6.0, align: .Center }) { mut v =>
-                v.text("scope-lbl", "In", st_sec)
+                v.text("scope-lbl", "Search in", st_sec)
                 for i in 0..s.search_scopes.len() {
-                    v.button_styled("sc-$i", "${s.search_scopes[i]} ×", st_scope, Msg.RemoveScope { idx: i })
+                    let lbl = human_folder_label(s.search_scopes[i])
+                    v.button_styled("sc-$i", "$lbl ×", st_scope, Msg.RemoveScope { idx: i })
                 }
-                v.button_styled("sc-tog", "+", st_ghost, Msg.ToggleScopeEditor)
+                v.button_styled("sc-tog", "+ Folder", st_ghost, Msg.ToggleScopeEditor)
 
-                v.text("excl-lbl", "Exclude", st_sec)
+                v.text("excl-lbl", "Skip", st_sec)
                 for i in 0..s.exclude_paths.len() {
-                    v.button_styled("ex-$i", "${s.exclude_paths[i]} ×", st_excl, Msg.RemoveExclude { idx: i })
+                    let lbl = human_folder_label(s.exclude_paths[i])
+                    v.button_styled("ex-$i", "$lbl ×", st_excl, Msg.RemoveExclude { idx: i })
                 }
-                v.button_styled("ex-tog", "+", st_ghost, Msg.ToggleExcludeEditor)
+                v.button_styled("ex-tog", "+ Skip", st_ghost, Msg.ToggleExcludeEditor)
             }
 
             let pf_on = s.show_post_filter || !s.post_filter.pattern.is_empty()
