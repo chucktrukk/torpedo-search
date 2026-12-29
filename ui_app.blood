@@ -23,6 +23,10 @@ pub enum Msg {
     SelectNextResult
     PdfPrevPage
     PdfNextPage
+    ToggleMediaPlay
+    MediaSeekDelta { delta: i32 }
+    PollMedia
+    OpenChildPath { path: str }
     ToggleMultiSelect { idx: u64 }
     ClearMultiSelect
     BatchCopyPaths
@@ -134,6 +138,10 @@ pub struct AppState {
     pub history: Vec<HistoryEntry> = []
     pub history_idx: u64 = 0u64
     pub pdf_page: u32 = 1u32
+    pub media_playing: bool = false
+    pub media_sec: u32 = 0u32
+    pub media_last_frame_sec: u32 = 0u32
+    pub open_child_target: str = ""
     pub multi_selected: Vec<u64> = []
     pub show_ai_bar: bool = false
     pub ai_prompt: str = ""
@@ -690,6 +698,32 @@ pub fn reduce_pure(mut s: AppState, move msg: Msg) -> u8 {
         .PdfNextPage => {
             s.pdf_page += 1u32
             21u8
+        }
+        .ToggleMediaPlay => {
+            if s.media_playing {
+                s.media_playing = false
+                return 25u8
+            }
+            s.media_playing = true
+            24u8
+        }
+        .MediaSeekDelta { delta } => {
+            let cur = s.media_sec.to_i64()
+            let next_i = cur + delta.to_i64()
+            let max_s: i64 = if s.preview is .Some(pv) && pv.meta.duration_secs > 0u64 {
+                pv.meta.duration_secs.to_i64()
+            } else {
+                3600i64
+            }
+            let clamped = if next_i < 0i64 { 0i64 } else if next_i > max_s { max_s } else { next_i }
+            s.media_sec = clamped.to_u32()
+            s.pdf_page = s.media_sec
+            26u8
+        }
+        .PollMedia => 27u8
+        .OpenChildPath { path } => {
+            s.open_child_target = move path
+            28u8
         }
         .ToggleMultiSelect { idx } => {
             if idx >= s.results.len() { return 0u8 }
@@ -1459,17 +1493,21 @@ pub fn reduce_pure(mut s: AppState, move msg: Msg) -> u8 {
             if idx < s.results.len() {
                 s.selected_idx = .Some(idx)
                 s.show_preview_pane = true
-                s.pdf_page = 1u32
+                s.pdf_page = if is_video_ext(s.results[idx].ext) { 0u32 } else { 1u32 }
+                s.media_playing = false
+                s.media_sec = 0u32
+                s.media_last_frame_sec = 0u32
                 s.copied_notice = false
                 s.copied_text_notice = false
-                s.preview_visual_tab = is_visual_preview_ext(s.results[idx].ext)
+                s.preview_visual_tab = is_visual_preview_ext(s.results[idx].ext) && !is_word_doc_ext(s.results[idx].ext)
                 return 3u8
             }
             0u8
         }
         .ClosePreview => {
             s.show_preview_pane = false
-            0u8
+            s.media_playing = false
+            25u8
         }
         .OpenSelectedFile => 4u8
         .RevealSelectedFile => 5u8
@@ -1550,6 +1588,7 @@ pub fn handle_event(mut s: AppState, move msg: Msg, mut cmds: ui.Cmds<Msg>, mut 
     } else if effect == 2u8 {
         let _ = save_store(s.store)
     } else if effect == 3u8 {
+        media_stop()
         if s.selected_idx is .Some(i) && i < s.results.len() {
             let (pv, pgen) = begin_file_preview(s.results[i].path, s.highlight_terms)
             s.preview = .Some(move pv)
@@ -1756,6 +1795,52 @@ pub fn handle_event(mut s: AppState, move msg: Msg, mut cmds: ui.Cmds<Msg>, mut 
         s.selected_idx = .None
         s.preview = .None
         s.status_notice = "Moved ${trashed.len()} files to Trash"
+    } else if effect == 24u8 {
+        if s.selected_idx is .Some(i) && i < s.results.len() {
+            let ok = media_play(s.results[i].path, s.media_sec)
+            if ok {
+                cmds.after(std.time.millis(200i64), Msg.PollMedia)
+            } else {
+                s.media_playing = false
+            }
+        }
+    } else if effect == 25u8 {
+        media_stop()
+    } else if effect == 26u8 {
+        if s.selected_idx is .Some(i) && i < s.results.len() {
+            if is_video_ext(s.results[i].ext) {
+                s.thumb_gen = start_thumb_async(s.results[i].path, 680u32, 480u32, s.media_sec)
+                if s.thumb_gen != 0u64 {
+                    cmds.after(std.time.millis(35i64), Msg.PollThumb)
+                }
+            }
+            if s.media_playing {
+                let _ = media_play(s.results[i].path, s.media_sec)
+            }
+        }
+    } else if effect == 27u8 {
+        if !s.media_playing { return }
+        let (playing, pos_ms) = media_poll_pos()
+        let cur_sec = (pos_ms / 1000u64).to_u32()
+        s.media_sec = cur_sec
+        if !playing {
+            s.media_playing = false
+            return
+        }
+        if s.selected_idx is .Some(i) && i < s.results.len() && is_video_ext(s.results[i].ext) {
+            if cur_sec != s.media_last_frame_sec {
+                s.media_last_frame_sec = cur_sec
+                s.thumb_gen = start_thumb_async(s.results[i].path, 680u32, 480u32, cur_sec)
+                if s.thumb_gen != 0u64 {
+                    cmds.after(std.time.millis(35i64), Msg.PollThumb)
+                }
+            }
+        }
+        cmds.after(std.time.millis(220i64), Msg.PollMedia)
+    } else if effect == 28u8 {
+        if !s.open_child_target.is_empty() {
+            open_in_default_app(s.open_child_target)
+        }
     } else if effect == 4u8 {
         if s.selected_idx is .Some(i) && i < s.results.len() {
             open_in_default_app(s.results[i].path)
@@ -3860,6 +3945,57 @@ priv fn draw_preview_pane(s: AppState, p: Palette, mut tip: str, mut v: ui.View<
                     }
                 }
 
+                // Live inline Video / Audio player controls + progress bar
+                if is_video_ext(item.ext) || is_audio_ext(item.ext) {
+                    let dur_s = if s.preview is .Some(pv_m) { pv_m.meta.duration_secs } else { 0u64 }
+                    let dur_lbl = if s.preview is .Some(pv_m) && !pv_m.meta.duration.is_empty() { pv_m.meta.duration.clone() } else { format_secs_mmss(dur_s) }
+                    let cur_lbl = format_secs_mmss(s.media_sec.to_u64())
+                    let st_mcard = v.style(ui.Style {
+                        bg: .Some(p.bg)
+                        border: .Some(p.border)
+                        border_w: 1.0
+                        radius: 8.0
+                        pad: ui.Insets.xy(10.0, 8.0)
+                        animate: true
+                        fade_enter: true
+                    })
+                    let st_track = v.style(ui.Style { bg: .Some(p.muted), radius: 3.0 })
+                    let st_fill = v.style(ui.Style { bg: .Some(p.tint_blue), radius: 3.0, animate: true, transition: tr_micro() })
+                    let st_time = v.style(ui.Style { color: .Some(p.muted_fg), font: font_mono() })
+                    let step_s: i32 = if is_audio_ext(item.ext) { 10i32 } else { 5i32 }
+                    v.col("pv-media-card", ui.Box { w: .Fill, gap: 7.0, style: st_mcard }) { mut v =>
+                        v.row("pv-media-ctrls", ui.Box { w: .Fill, justify: .SpaceBetween, align: .Center }) { mut v =>
+                            v.row("pv-media-btns", ui.Box { w: .Hug, gap: 5.0, align: .Center }) { mut v =>
+                                draw_icon_btn("m-back", "gobackward.5", p.fg, "", st_pv_btn, st_btn_txt, Msg.MediaSeekDelta { delta: -step_s }, mut v)
+                                draw_icon_btn(
+                                    "m-play",
+                                    if s.media_playing { "pause.fill" } else { "play.fill" },
+                                    p.primary_fg,
+                                    if s.media_playing { "Pause" } else { "Play" },
+                                    st_pv_prim,
+                                    st_prim_txt,
+                                    Msg.ToggleMediaPlay,
+                                    mut v,
+                                )
+                                draw_icon_btn("m-fwd", "goforward.5", p.fg, "", st_pv_btn, st_btn_txt, Msg.MediaSeekDelta { delta: step_s }, mut v)
+                            }
+                            v.text("m-time", "$cur_lbl / $dur_lbl", st_time)
+                        }
+                        let pct: f32 = if dur_s > 0u64 {
+                            let raw = s.media_sec.to_f32() / dur_s.to_f32()
+                            if raw > 1.0 { 1.0 } else { raw }
+                        } else {
+                            0.0
+                        }
+                        let bar_w = 320.0 * pct
+                        v.row("m-track", ui.Box { w: .Fill, h: .Fixed { pt: 5.0 }, style: st_track }) { mut v =>
+                            if bar_w > 1.0 {
+                                v.rect("m-fill", ui.Box { w: .Fixed { pt: bar_w }, h: .Fixed { pt: 5.0 }, style: st_fill })
+                            }
+                        }
+                    }
+                }
+
                 if s.preview is .Some(pv) {
                     // Attio headline stat strip (Size, Pages/Dimensions/Duration)
                     if !pv.meta.is_dir {
@@ -3927,6 +4063,36 @@ priv fn draw_preview_pane(s: AppState, p: Palette, mut tip: str, mut v: ui.View<
                                     v.row("pft-$ti", ui.Box { w: .Hug, style: st_pill }) { mut v =>
                                         v.text("pft-t-$ti", pv.meta.tags[ti], st_pill_txt)
                                     }
+                                }
+                            }
+                        }
+                    }
+
+                    // Folder contents list right inside the sidebar
+                    if pv.meta.is_dir && !pv.child_paths.is_empty() {
+                        draw_hline(p, "pv-sep-dir", mut v)
+                        let st_ch_row = v.style(ui.Style {
+                            bg: .Some(p.sidebar)
+                            hover_bg: .Some(p.sidebar_hover)
+                            radius: 5.0
+                            pad: ui.Insets.xy(6.0, 4.5)
+                            animate: true
+                            transition: tr_micro()
+                        })
+                        let st_ch_txt = v.style(ui.Style { color: .Some(p.fg), font: font_small() })
+                        v.row("pv-dir-hdr", ui.Box { justify: .SpaceBetween, align: .Center }) { mut v =>
+                            v.text("pv-dir-lbl", "Contents", st_sec)
+                            v.text("pv-dir-cnt", "${pv.total_children} items", st_sec)
+                        }
+                        let st_dir_scroll = v.style(ui.Style { scroll_fade_top: 10u8, overscroll: .Stretch })
+                        v.scroll("pv-dir-list", ui.Box { w: .Fill, h: .Fill, gap: 2.0, style: st_dir_scroll }) { mut v =>
+                            for ci in 0..pv.child_paths.len() {
+                                let cp = pv.child_paths[ci]
+                                let nm = human_folder_label(cp)
+                                v.row("pvd-$ci", ui.Box { w: .Fill, gap: 8.0, align: .Center, style: st_ch_row }) { mut v =>
+                                    v.on_click(Msg.OpenChildPath { path: cp.clone() })
+                                    draw_file_icon("pvdi-$ci", cp, 15.0, mut v)
+                                    v.text("pvdt-$ci", nm, st_ch_txt)
                                 }
                             }
                         }

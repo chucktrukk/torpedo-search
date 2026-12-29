@@ -3,6 +3,7 @@
 // and instant cancellation, so the Blood Metal UI thread never blocks.
 
 #include <CoreGraphics/CoreGraphics.h>
+#include <CoreMedia/CoreMedia.h>
 #include <CoreServices/CoreServices.h>
 #include <ImageIO/ImageIO.h>
 #include <QuickLook/QuickLook.h>
@@ -473,6 +474,9 @@ uint64_t ts_file_meta(const uint8_t *path_ptr, size_t path_len, uint8_t *out_buf
                         snprintf(dbuf, sizeof(dbuf), "%lld:%02lld", mins, rem);
                     }
                     append_kv(dst, out_cap, &len, "duration", dbuf);
+                    char sbuf[32];
+                    snprintf(sbuf, sizeof(sbuf), "%lld", total);
+                    append_kv(dst, out_cap, &len, "duration_secs", sbuf);
                 }
             }
             if (dur) CFRelease(dur);
@@ -864,6 +868,49 @@ static uint8_t *render_pdf_page_rgba(CFURLRef url, uint32_t page_no, uint32_t ma
     return buf;
 }
 
+static int is_video_file(const char *p) {
+    return has_ci_suffix(p, ".mp4") || has_ci_suffix(p, ".mov") || has_ci_suffix(p, ".m4v") || has_ci_suffix(p, ".webm");
+}
+
+static uint8_t *render_video_frame_rgba(const char *path, uint32_t sec, uint32_t max_w, uint32_t max_h, uint32_t *out_w, uint32_t *out_h) {
+    Class nsstr_cls = objc_getClass("NSString");
+    Class nsurl_cls = objc_getClass("NSURL");
+    Class asset_cls = objc_getClass("AVURLAsset");
+    Class gen_cls = objc_getClass("AVAssetImageGenerator");
+    if (!nsstr_cls || !nsurl_cls || !asset_cls || !gen_cls) return NULL;
+
+    id pstr = ((id (*)(id, SEL, const char *))objc_msgSend)((id)nsstr_cls, sel_registerName("stringWithUTF8String:"), path);
+    if (!pstr) return NULL;
+    id url = ((id (*)(id, SEL, id))objc_msgSend)((id)nsurl_cls, sel_registerName("fileURLWithPath:"), pstr);
+    if (!url) return NULL;
+    id asset = ((id (*)(id, SEL, id, id))objc_msgSend)((id)asset_cls, sel_registerName("URLAssetWithURL:options:"), url, NULL);
+    if (!asset) return NULL;
+    id gen = ((id (*)(id, SEL, id))objc_msgSend)((id)gen_cls, sel_registerName("assetImageGeneratorWithAsset:"), asset);
+    if (!gen) return NULL;
+
+    ((void (*)(id, SEL, BOOL))objc_msgSend)(gen, sel_registerName("setAppliesPreferredTrackTransform:"), 1);
+    ((void (*)(id, SEL, CGSize))objc_msgSend)(gen, sel_registerName("setMaximumSize:"), CGSizeMake((CGFloat)max_w, (CGFloat)max_h));
+    CMTime zero_tol = CMTimeMake(1, 2);
+    ((void (*)(id, SEL, CMTime))objc_msgSend)(gen, sel_registerName("setRequestedTimeToleranceBefore:"), zero_tol);
+    ((void (*)(id, SEL, CMTime))objc_msgSend)(gen, sel_registerName("setRequestedTimeToleranceAfter:"), zero_tol);
+
+    CMTime req = CMTimeMakeWithSeconds((double)sec, 600);
+    CMTime actual = kCMTimeZero;
+    id err = NULL;
+    CGImageRef img = ((CGImageRef (*)(id, SEL, CMTime, CMTime *, id *))objc_msgSend)(
+        gen, sel_registerName("copyCGImageAtTime:actualTime:error:"), req, &actual, &err
+    );
+    if (!img && sec > 0) {
+        img = ((CGImageRef (*)(id, SEL, CMTime, CMTime *, id *))objc_msgSend)(
+            gen, sel_registerName("copyCGImageAtTime:actualTime:error:"), kCMTimeZero, &actual, &err
+        );
+    }
+    if (!img) return NULL;
+    uint8_t *rgba = render_cgimage_rgba(img, max_w, max_h, out_w, out_h);
+    CGImageRelease(img);
+    return rgba;
+}
+
 uint64_t ts_thumb_start(const uint8_t *path_ptr, size_t path_len, uint32_t max_w, uint32_t max_h, uint32_t page_no) {
     if (!g_thumb.queue) {
         g_thumb.queue = dispatch_queue_create("com.torpedo.thumb", DISPATCH_QUEUE_SERIAL);
@@ -899,6 +946,8 @@ uint64_t ts_thumb_start(const uint8_t *path_ptr, size_t path_len, uint32_t max_w
         if (url) {
             if (has_ci_suffix(pcopy, ".pdf")) {
                 rgba = render_pdf_page_rgba(url, page_no, max_w, max_h, &tw, &th);
+            } else if (is_video_file(pcopy)) {
+                rgba = render_video_frame_rgba(pcopy, page_no, max_w, max_h, &tw, &th);
             } else {
                 CGImageSourceRef src = CGImageSourceCreateWithURL(url, NULL);
                 if (src && CGImageSourceGetCount(src) > 0) {
@@ -1257,4 +1306,90 @@ uint64_t ts_drop_poll(uint64_t last_rev, uint8_t *out_paths, size_t out_cap, uin
     }
     pthread_mutex_unlock(&g_drop.mu);
     return copied;
+}
+
+
+// ---------- NATIVE AVPLAYER AUDIO / VIDEO PLAYBACK BRIDGE ----------
+
+typedef struct {
+    pthread_mutex_t mu;
+    id player;
+    int playing;
+} MediaHub;
+
+static MediaHub g_media = {
+    .mu = PTHREAD_MUTEX_INITIALIZER,
+    .player = NULL,
+    .playing = 0,
+};
+
+static void stop_media_locked(void) {
+    if (g_media.player) {
+        ((void (*)(id, SEL))objc_msgSend)(g_media.player, sel_registerName("pause"));
+        ((void (*)(id, SEL))objc_msgSend)(g_media.player, sel_registerName("release"));
+        g_media.player = NULL;
+    }
+    g_media.playing = 0;
+}
+
+uint64_t ts_media_play(const uint8_t *path_ptr, size_t path_len, uint32_t start_sec) {
+    if (!path_ptr || path_len == 0) return 0;
+    char path[2048];
+    size_t plen = path_len < sizeof(path) - 1 ? path_len : sizeof(path) - 1;
+    memcpy(path, path_ptr, plen);
+    path[plen] = '\0';
+
+    Class nsstr_cls = objc_getClass("NSString");
+    Class nsurl_cls = objc_getClass("NSURL");
+    Class player_cls = objc_getClass("AVPlayer");
+    if (!nsstr_cls || !nsurl_cls || !player_cls) return 0;
+
+    id pstr = ((id (*)(id, SEL, const char *))objc_msgSend)((id)nsstr_cls, sel_registerName("stringWithUTF8String:"), path);
+    if (!pstr) return 0;
+    id url = ((id (*)(id, SEL, id))objc_msgSend)((id)nsurl_cls, sel_registerName("fileURLWithPath:"), pstr);
+    if (!url) return 0;
+
+    id alloc_p = ((id (*)(id, SEL))objc_msgSend)((id)player_cls, sel_registerName("alloc"));
+    id player = ((id (*)(id, SEL, id))objc_msgSend)(alloc_p, sel_registerName("initWithURL:"), url);
+    if (!player) return 0;
+
+    if (start_sec > 0) {
+        CMTime target = CMTimeMakeWithSeconds((double)start_sec, 600);
+        ((void (*)(id, SEL, CMTime))objc_msgSend)(player, sel_registerName("seekToTime:"), target);
+    }
+
+    pthread_mutex_lock(&g_media.mu);
+    stop_media_locked();
+    g_media.player = player;
+    g_media.playing = 1;
+    pthread_mutex_unlock(&g_media.mu);
+
+    ((void (*)(id, SEL))objc_msgSend)(player, sel_registerName("play"));
+    return 1;
+}
+
+void ts_media_stop(void) {
+    pthread_mutex_lock(&g_media.mu);
+    stop_media_locked();
+    pthread_mutex_unlock(&g_media.mu);
+}
+
+// status_out[0] = playing (0/1), status_out[1] = current_ms
+void ts_media_pos_ms(uint64_t *status_out, size_t status_len) {
+    if (status_len < 2) return;
+    status_out[0] = 0;
+    status_out[1] = 0;
+    pthread_mutex_lock(&g_media.mu);
+    if (g_media.player && g_media.playing) {
+        float rate = ((float (*)(id, SEL))objc_msgSend)(g_media.player, sel_registerName("rate"));
+        CMTime cur = ((CMTime (*)(id, SEL))objc_msgSend)(g_media.player, sel_registerName("currentTime"));
+        double secs = CMTimeGetSeconds(cur);
+        if (secs < 0.0 || secs != secs) secs = 0.0;
+        status_out[0] = (rate > 0.01f) ? 1 : 0;
+        status_out[1] = (uint64_t)(secs * 1000.0);
+        if (rate <= 0.01f && secs > 0.2) {
+            g_media.playing = 0;
+        }
+    }
+    pthread_mutex_unlock(&g_media.mu);
 }

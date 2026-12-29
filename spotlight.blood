@@ -18,6 +18,77 @@ pub extern service MdBridge {
     fn ai_poll(gen: u64, mut out_buf: [u8], mut done: [u8]) -> u64 = "ts_ai_poll"
     fn drop_install() -> u64 = "ts_drop_install"
     fn drop_poll(last_rev: u64, mut out_paths: [u8], mut state_out: [u64]) -> u64 = "ts_drop_poll"
+    fn media_play(path: [u8], start_sec: u32) -> u64 = "ts_media_play"
+    fn media_stop() = "ts_media_stop"
+    fn media_pos_ms(mut status_out: [u64]) = "ts_media_pos_ms"
+}
+
+pub fn media_play(path: str, start_sec: u32) -> bool needs { MdBridge } {
+    let pb = std.bytes.of_str(path)
+    MdBridge.media_play(pb.view_of(), start_sec) != 0u64
+}
+
+pub fn media_stop() needs { MdBridge } {
+    MdBridge.media_stop()
+}
+
+pub fn media_poll_pos() -> (bool, u64) needs { MdBridge } {
+    let st = Vec.filled<u64>(2u64, 0u64)
+    let sl = st.items.slice_mut(0u64, 2u64)
+    MdBridge.media_pos_ms(mut sl)
+    (st[0] != 0u64, st[1])
+}
+
+pub fn is_video_ext(ext: str) -> bool {
+    match ext {
+        "mp4" => true
+        "mov" => true
+        "m4v" => true
+        "webm" => true
+        _ => false
+    }
+}
+
+pub fn is_audio_ext(ext: str) -> bool {
+    match ext {
+        "mp3" => true
+        "wav" => true
+        "m4a" => true
+        "aac" => true
+        "flac" => true
+        "aiff" => true
+        "aif" => true
+        "ogg" => true
+        _ => false
+    }
+}
+
+pub fn is_word_doc_ext(ext: str) -> bool {
+    match ext {
+        "docx" => true
+        "doc" => true
+        "rtf" => true
+        "odt" => true
+        "webarchive" => true
+        _ => false
+    }
+}
+
+pub fn is_archive_ext(ext: str) -> bool {
+    match ext {
+        "zip" => true
+        "tar" => true
+        "tgz" => true
+        "gz" => true
+        _ => false
+    }
+}
+
+pub fn format_secs_mmss(total_sec: u64) -> str {
+    let mins = total_sec / 60u64
+    let rem = total_sec % 60u64
+    let pad = if rem < 10u64 { "0" } else { "" }
+    "$mins:$pad$rem"
 }
 
 pub struct DropPoll {
@@ -249,6 +320,10 @@ pub fn read_file_meta(path: str) -> FileMeta needs { MdBridge } {
             else if k == "pages" { meta.pages = move v }
             else if k == "dims" { meta.dims = move v }
             else if k == "duration" { meta.duration = move v }
+            else if k == "duration_secs" {
+                let ds: Option<u64> = try std.num.parse_u64(v)
+                if ds is .Some(sec) { meta.duration_secs = sec }
+            }
             else if k == "authors" { meta.authors = move v }
             else if k == "where_from" { meta.where_from = move v }
             else if k == "tags" {
@@ -636,16 +711,113 @@ priv fn count_words_fast(text: str) -> u64 {
 pub fn begin_file_preview(
     path: str,
     highlight_terms: Vec<str>,
-) -> (FilePreview, u64) needs { MdBridge, std.sys.Fs } {
+) -> (FilePreview, u64) needs { MdBridge, std.sys.Fs, std.sys.Process } {
     let meta = read_file_meta(path)
     let (_, _, ext) = split_basename_and_dir(path)
 
     if meta.is_dir {
+        let entries = std.sys.Fs.list(path) catch { _ => Vec.new<std.sys.DirEntry>() }
+        let total_n = entries.len()
+        let children: Vec<str> = []
+        for e in entries {
+            if e.name.starts_with(".") { continue }
+            children.push(std.path.join(path, e.name))
+            if children.len() >= 40u64 { break }
+        }
         return (
             FilePreview {
                 path: path.clone()
                 status: "Folder"
                 source: "Folder"
+                loading: false
+                meta: move meta
+                lines: []
+                match_count: 0u64
+                child_paths: move children
+                total_children: total_n
+            },
+            0u64,
+        )
+    }
+
+    if is_archive_ext(ext) {
+        let cmd = if ext == "zip" {
+            let c = std.sys.command("/usr/bin/unzip")
+            c.args.push("-Z1")
+            c.args.push(path.clone())
+            c
+        } else {
+            let c = std.sys.command("/usr/bin/tar")
+            c.args.push("-tf")
+            c.args.push(path.clone())
+            c
+        }
+        let out: Option<std.sys.Output> = try std.sys.Process.run(cmd)
+        if out is .Some(o) {
+            let txt = o.stdout
+            let raw_l = txt.lines()
+            let total_n = raw_l.len()
+            let snips: Vec<PreviewSnippet> = []
+            for i in 0..raw_l.len() {
+                if snips.len() >= 60u64 { break }
+                let row = raw_l[i].trim()
+                if !row.is_empty() {
+                    snips.push(PreviewSnippet { line_no: i + 1u64, text: move row, matched: false })
+                }
+            }
+            return (
+                FilePreview {
+                    path: path.clone()
+                    status: "Ready"
+                    source: "Archive"
+                    loading: false
+                    meta: move meta
+                    lines: move snips
+                    match_count: 0u64
+                    total_children: total_n
+                },
+                0u64,
+            )
+        }
+    }
+
+    if is_word_doc_ext(ext) {
+        let cmd = std.sys.command("/usr/bin/textutil")
+        cmd.args.push("-convert")
+        cmd.args.push("txt")
+        cmd.args.push("-stdout")
+        cmd.args.push(path.clone())
+        let out: Option<std.sys.Output> = try std.sys.Process.run(cmd)
+        if out is .Some(o) {
+            let txt = o.stdout
+            if !txt.trim().is_empty() {
+                let lc = txt.lines().len()
+                let wc = count_words_fast(txt)
+                let (snippets, hits) = build_preview_snippets(txt, highlight_terms, 80u64)
+                return (
+                    FilePreview {
+                        path: path.clone()
+                        status: "Ready"
+                        source: "Document"
+                        loading: false
+                        meta: move meta
+                        lines: move snippets
+                        match_count: hits
+                        line_count: lc
+                        word_count: wc
+                    },
+                    0u64,
+                )
+            }
+        }
+    }
+
+    if is_audio_ext(ext) || is_video_ext(ext) {
+        return (
+            FilePreview {
+                path: path.clone()
+                status: "Ready"
+                source: "Media"
                 loading: false
                 meta: move meta
                 lines: []

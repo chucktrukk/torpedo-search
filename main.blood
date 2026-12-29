@@ -82,6 +82,12 @@ priv fn render_screenshot(mode: str, out_path: str) -> u8 needs { MdBridge, std.
         st.root_group.subgroups[0].rules[1] = CriterionRule { id: sub_r2, field: .Extension, op: .Is, value: "md" }
         st.search_scopes = ["~/Sites/torpedo-search", "~/Sites/houdahspot-re"]
         recompute_query_preview(mut st)
+    } else if mode == "video" {
+        st.active_title = "Videos"
+        st.quick_query = ""
+        st.root_group.rules = [CriterionRule { id: 2u64, field: .Extension, op: .Is, value: "mp4" }]
+        st.pdf_page = 0u32
+        recompute_query_preview(mut st)
     } else if mode == "grid" {
         let _ = reduce_pure(mut st, move Msg.ApplyTemplate { idx: 1u64 })
         st.grid_view = true

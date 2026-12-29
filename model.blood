@@ -368,6 +368,7 @@ pub struct FileMeta {
     pub pages: str = ""
     pub dims: str = ""
     pub duration: str = ""
+    pub duration_secs: u64 = 0u64
     pub authors: str = ""
     pub where_from: str = ""
     pub tags: Vec<str> = []
@@ -409,4 +410,6 @@ pub struct FilePreview {
     pub match_count: u64 = 0u64
     pub line_count: u64 = 0u64
     pub word_count: u64 = 0u64
+    pub child_paths: Vec<str> = []
+    pub total_children: u64 = 0u64
 }
