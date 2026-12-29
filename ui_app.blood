@@ -25,6 +25,7 @@ pub enum Msg {
     NextTab
     SelectTab { idx: u64 }
     CloseTab { idx: u64 }
+    DragTab { idx: u64, dx: f32, ended: bool }
     HistoryBack
     HistoryForward
     ToggleCommandPalette
@@ -249,6 +250,7 @@ pub struct AppState {
     pub dropdown_query: str = ""
     pub drag_col_origin: f32 = 0.0
     pub drag_cm_origin: f32 = 0.0
+    pub drag_tab_origin: f32 = 0.0
     pub drag_start_w: f32 = 0.0
     pub sidebar_w: f32 = 228.0
     pub left_filters_w: f32 = 340.0
@@ -656,6 +658,29 @@ pub fn reduce_pure(mut s: AppState, move msg: Msg) -> u8 {
             s.preview = .None
             s.thumb_w = 0.0
             s.thumb_h = 0.0
+            0u8
+        }
+        .DragTab { idx, dx, ended } => {
+            if ended {
+                s.drag_tab_origin = 0.0
+                return 0u8
+            }
+            let delta = dx - s.drag_tab_origin
+            if delta > 72.0 && idx + 1u64 < s.tabs.len() {
+                let tmp = s.tabs[idx + 1u64].clone()
+                s.tabs[idx + 1u64] = s.tabs[idx].clone()
+                s.tabs[idx] = move tmp
+                if s.active_tab_idx == idx { s.active_tab_idx = idx + 1u64 }
+                else if s.active_tab_idx == idx + 1u64 { s.active_tab_idx = idx }
+                s.drag_tab_origin = dx
+            } else if delta < -72.0 && idx > 0u64 {
+                let tmp = s.tabs[idx - 1u64].clone()
+                s.tabs[idx - 1u64] = s.tabs[idx].clone()
+                s.tabs[idx] = move tmp
+                if s.active_tab_idx == idx { s.active_tab_idx = idx - 1u64 }
+                else if s.active_tab_idx == idx - 1u64 { s.active_tab_idx = idx }
+                s.drag_tab_origin = dx
+            }
             0u8
         }
         .CloseTab { idx } => {
@@ -2059,7 +2084,7 @@ pub fn handle_event(mut s: AppState, move msg: Msg, mut cmds: ui.Cmds<Msg>, mut 
         if s.selected_idx is .Some(i) && i < s.results.len() {
             let show_vid = is_video_ext(s.results[i].ext) && s.show_preview_pane && s.preview_visual_tab
             let th = if s.thumb_h > 40.0 { s.thumb_h } else { 210.0 }
-            let ok = media_play(s.results[i].path, s.media_sec, show_vid, s.preview_w, 216.0, th)
+            let ok = media_play(s.results[i].path, s.media_sec, show_vid, s.preview_w, 200.0, th)
             if ok {
                 cmds.after(std.time.millis(120i64), Msg.PollMedia)
             } else {
@@ -2073,7 +2098,7 @@ pub fn handle_event(mut s: AppState, move msg: Msg, mut cmds: ui.Cmds<Msg>, mut 
             if s.media_playing {
                 let show_vid = is_video_ext(s.results[i].ext) && s.show_preview_pane && s.preview_visual_tab
                 let th = if s.thumb_h > 40.0 { s.thumb_h } else { 210.0 }
-                let _ = media_play(s.results[i].path, s.media_sec, show_vid, s.preview_w, 216.0, th)
+                let _ = media_play(s.results[i].path, s.media_sec, show_vid, s.preview_w, 200.0, th)
             } else if is_video_ext(s.results[i].ext) {
                 s.thumb_gen = start_thumb_async(s.results[i].path, 680u32, 480u32, s.media_sec)
                 if s.thumb_gen != 0u64 {
@@ -2978,35 +3003,43 @@ priv fn draw_path_breadcrumb_bar(s: AppState, p: Palette, mut v: ui.View<Msg>) {
 }
 
 priv fn draw_tab_bar(s: AppState, p: Palette, mut tip: str, mut v: ui.View<Msg>) {
-    let st_bar = v.style(ui.Style { bg: .Some(p.sidebar), pad: ui.Insets { left: 12.0, top: 6.0, right: 12.0, bottom: 0.0, specified: true } })
+    let st_bar = v.style(ui.Style { bg: .Some(p.sidebar), pad: ui.Insets { left: 12.0, top: 6.0, right: 12.0, bottom: 6.0, specified: true } })
     let st_tab = v.style(ui.Style {
-        bg: .Some(p.sidebar)
+        bg: .Some(ui.Color.clear())
         hover_bg: .Some(p.sidebar_hover)
-        radius: 7.0
-        pad: ui.Insets.xy(10.0, 6.0)
+        radius: 8.0
+        pad: ui.Insets.xy(10.0, 5.5)
         animate: true
-        transition: tr_layout()
+        transition: tr_micro()
     })
     let st_tab_on = v.style(ui.Style {
         bg: .Some(p.bg)
         hover_bg: .Some(p.bg)
         border: .Some(p.border)
         border_w: 1.0
-        radius: 7.0
-        shadow_blur: 4.0
-        shadow_dy: 1.0
-        shadow_alpha: 0.06
+        radius: 8.0
+        pad: ui.Insets.xy(10.0, 5.5)
+        shadow_blur: 6.0
+        shadow_dy: 2.0
+        shadow_alpha: 0.08
         animate: true
-        transition: tr_layout()
+        transition: tr_micro()
     })
-    let st_accent = v.style(ui.Style { bg: .Some(p.tint_blue), radius: 2.0 })
-    let st_tab_inner = v.style(ui.Style { pad: ui.Insets.xy(10.0, 5.0) })
+    let st_dot = v.style(ui.Style { bg: .Some(p.tint_blue), radius: 999.0 })
     let st_txt = v.style(ui.Style { color: .Some(p.muted_fg), font: font_small() })
     let st_txt_on = v.style(ui.Style { color: .Some(p.fg), font: font_small_medium() })
     let st_badge = v.style(ui.Style { bg: .Some(p.muted), color: .Some(p.muted_fg), radius: 999.0, pad: ui.Insets.xy(5.5, 1.0), font: font_section() })
     let st_badge_on = v.style(ui.Style { bg: .Some(p.highlight_bg), color: .Some(p.highlight_fg), radius: 999.0, pad: ui.Insets.xy(5.5, 1.0), font: font_section() })
-    let st_x = v.style(ui.Style { bg: .Some(ui.Color.clear()), hover_bg: .Some(p.sidebar_active), color: .Some(p.muted_fg), radius: 4.0, pad: ui.Insets.xy(4.0, 1.0), font: font_section() })
-    let st_add = v.style(style_btn_ghost(p, p.sidebar))
+    let st_x = v.style(ui.Style { bg: .Some(ui.Color.clear()), hover_bg: .Some(p.sidebar_active), color: .Some(p.muted_fg), radius: 5.0, pad: ui.Insets.xy(4.5, 1.5), font: font_section() })
+    let st_add = v.style(ui.Style {
+        bg: .Some(ui.Color.clear())
+        hover_bg: .Some(p.sidebar_hover)
+        pressed_bg: .Some(p.sidebar_active)
+        radius: 7.0
+        pad: ui.Insets.xy(6.5, 5.5)
+        animate: true
+        transition: tr_micro()
+    })
     let st_div = v.style(ui.Style { bg: .Some(p.border) })
     let st_clip = v.style(ui.Style { clip_children: true })
 
@@ -3019,59 +3052,44 @@ priv fn draw_tab_bar(s: AppState, p: Palette, mut tip: str, mut v: ui.View<Msg>)
             let show_cnt = if is_on { s.has_searched } else { tab.has_searched }
             let ic = template_icon_name(tlabel)
             let ic_col = if is_on { template_icon_color(tlabel, p) } else { p.muted_fg }
-            if is_on {
-                v.col("tab-${tab.id}", ui.Box { w: .Fill, max_w: 224.0, style: st_tab_on }) { mut v =>
-                    v.on_click(Msg.SelectTab { idx: ti })
-                    v.on_input { move ev =>
-                        match ev.kind {
-                            .Down { button: .Right, .. } => .Send(Msg.CloneTab { idx: ti })
-                            _ => .Pass
-                        }
-                    }
-                    v.rect("tab-acc-${tab.id}", ui.Box { w: .Fill, h: .Fixed { pt: 2.0 }, style: st_accent })
-                    v.row("tab-in-${tab.id}", ui.Box { w: .Fill, justify: .SpaceBetween, align: .Center, gap: 6.0, style: st_tab_inner }) { mut v =>
-                        v.row("tab-l-${tab.id}", ui.Box { w: .Fill, gap: 6.0, align: .Center, style: st_clip }) { mut v =>
-                            v.system_symbol("tab-ic-${tab.id}", ic, 12.5, 11.5, 1u8, .Color { color: ic_col })
-                            v.text_box("tab-t-${tab.id}", tlabel, .Hug, .Fixed { pt: 16.0 }, st_txt_on)
-                        }
-                        v.row("tab-r-${tab.id}", ui.Box { w: .Hug, gap: 4.0, align: .Center }) { mut v =>
-                            if show_cnt {
-                                v.text("tab-c-${tab.id}", "$cnt", st_badge_on)
-                            }
-                            if s.tabs.len() > 1u64 {
-                                v.button_styled("tab-x-${tab.id}", "×", st_x, Msg.CloseTab { idx: ti })
-                            }
-                        }
+            v.row("tab-${tab.id}", ui.Box { w: .Fill, max_w: 224.0, justify: .SpaceBetween, align: .Center, gap: 6.0, style: if is_on { st_tab_on } else { st_tab } }) { mut v =>
+                v.on_click(Msg.SelectTab { idx: ti })
+                v.on_input { move ev =>
+                    match ev.kind {
+                        .Down { button: .Right, .. } => .Send(Msg.CloneTab { idx: ti })
+                        _ => .Pass
                     }
                 }
-            } else {
-                v.row("tab-${tab.id}", ui.Box { w: .Fill, max_w: 200.0, justify: .SpaceBetween, align: .Center, gap: 6.0, style: st_tab }) { mut v =>
-                    v.on_click(Msg.SelectTab { idx: ti })
-                    v.on_input { move ev =>
-                        match ev.kind {
-                            .Down { button: .Right, .. } => .Send(Msg.CloneTab { idx: ti })
-                            _ => .Pass
-                        }
-                    }
-                    v.row("tab-l-${tab.id}", ui.Box { w: .Fill, gap: 6.0, align: .Center, style: st_clip }) { mut v =>
-                        v.system_symbol("tab-ic-${tab.id}", ic, 12.5, 11.5, 0u8, .Color { color: ic_col })
-                        v.text_box("tab-t-${tab.id}", tlabel, .Hug, .Fixed { pt: 16.0 }, st_txt)
-                    }
-                    v.row("tab-r-${tab.id}", ui.Box { w: .Hug, gap: 4.0, align: .Center }) { mut v =>
-                        if show_cnt {
-                            v.text("tab-c-${tab.id}", "$cnt", st_badge)
-                        }
-                        if s.tabs.len() > 1u64 {
-                            v.button_styled("tab-x-${tab.id}", "×", st_x, Msg.CloseTab { idx: ti })
-                        }
+                v.on_drag { ev =>
+                    match ev.kind {
+                        .Move => .Some(Msg.DragTab { idx: ti, dx: ev.dx, ended: false })
+                        .End => .Some(Msg.DragTab { idx: ti, dx: ev.dx, ended: true })
+                        .Cancel => .Some(Msg.DragTab { idx: ti, dx: ev.dx, ended: true })
+                        .Start => .None
                     }
                 }
-                if ti + 1u64 < s.tabs.len() && ti + 1u64 != s.active_tab_idx {
-                    v.rect("tab-d-${tab.id}", ui.Box { w: .Fixed { pt: 1.0 }, h: .Fixed { pt: 14.0 }, style: st_div })
+                v.row("tab-l-${tab.id}", ui.Box { w: .Fill, gap: 6.0, align: .Center, style: st_clip }) { mut v =>
+                    if is_on {
+                        v.rect("tab-dot-${tab.id}", ui.Box { w: .Fixed { pt: 5.0 }, h: .Fixed { pt: 5.0 }, style: st_dot })
+                    }
+                    v.system_symbol("tab-ic-${tab.id}", ic, 12.5, 11.5, if is_on { 1u8 } else { 0u8 }, .Color { color: ic_col })
+                    v.text_box("tab-t-${tab.id}", tlabel, .Hug, .Fixed { pt: 16.0 }, if is_on { st_txt_on } else { st_txt })
+                }
+                v.row("tab-r-${tab.id}", ui.Box { w: .Hug, gap: 4.0, align: .Center }) { mut v =>
+                    if show_cnt {
+                        v.text("tab-c-${tab.id}", "$cnt", if is_on { st_badge_on } else { st_badge })
+                    }
+                    if s.tabs.len() > 1u64 {
+                        v.button_styled("tab-x-${tab.id}", "×", st_x, Msg.CloseTab { idx: ti })
+                    }
                 }
             }
+            if v.hover_within(v.last_id()) { tip = "Drag to reorder · Right-click to clone" }
+            if ti + 1u64 < s.tabs.len() && !is_on && (ti + 1u64) != s.active_tab_idx {
+                v.rect("tab-d-${tab.id}", ui.Box { w: .Fixed { pt: 1.0 }, h: .Fixed { pt: 14.0 }, style: st_div })
+            }
         }
-        v.row("tab-ctrls", ui.Box { w: .Hug, gap: 2.0, align: .Center, pad: ui.Insets { left: 4.0, top: 0.0, right: 0.0, bottom: 4.0, specified: true } }) { mut v =>
+        v.row("tab-ctrls", ui.Box { w: .Hug, gap: 2.0, align: .Center }) { mut v =>
             draw_icon_btn("tab-add", "plus", p.muted_fg, "", st_add, st_txt, Msg.NewTab, mut v)
             if v.hover_within(v.last_id()) { tip = "New tab (⌘T)" }
             draw_icon_btn("tab-dup", "plus.square.on.square", p.muted_fg, "", st_add, st_txt, Msg.CloneTab { idx: s.active_tab_idx }, mut v)
@@ -3786,7 +3804,8 @@ priv fn draw_smart_dropdown_overlay(s: AppState, p: Palette, mut v: ui.View<Msg>
                     }
                 }
                 v.rect("dd-sep", ui.Box { w: .Fill, h: .Fixed { pt: 1.0 }, style: st_sep })
-                v.scroll("dd-list", ui.Box { w: .Fill, h: .Fixed { pt: 224.0 }, gap: 2.0 }) { mut v =>
+                let st_dd_scroll = v.style(ui.Style { overlay: true, overscroll: .Stretch })
+                v.scroll("dd-list", ui.Box { w: .Fill, h: .Fixed { pt: 224.0 }, gap: 2.0, style: st_dd_scroll }) { mut v =>
                     match target {
                         .RuleField { group_id, rule_id } => {
                             let fields: Vec<(CriterionField, str)> = [
@@ -3950,7 +3969,8 @@ priv fn draw_attr_picker_overlay(s: AppState, p: Palette, mut v: ui.View<Msg>) {
                     v.col("ath-2", ui.Box { w: .Fill }) { mut v => v.text("ath-2t", "Description", st_th_txt) }
                     v.col("ath-3", ui.Box { w: .Fixed { pt: 64.0 }, align: .Center }) { mut v => v.text("ath-3t", "In Menu", st_th_txt) }
                 }
-                v.scroll("attr-list", ui.Box { w: .Fill, h: .Fixed { pt: 340.0 } }) { mut v =>
+                let st_attr_scroll = v.style(ui.Style { overlay: true, overscroll: .Stretch })
+                v.scroll("attr-list", ui.Box { w: .Fill, h: .Fixed { pt: 340.0 }, style: st_attr_scroll }) { mut v =>
                     let shown: u64 = 0u64
                     for ai in 0..all_k.len() {
                         let k = all_k[ai]

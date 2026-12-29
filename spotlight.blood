@@ -25,6 +25,7 @@ pub extern service MdBridge {
     fn media_pos_ms(mut status_out: [u64]) = "ts_media_pos_ms"
     fn menu_install() -> u64 = "ts_menu_install"
     fn menu_poll(@ptr mut rev: [u64]) -> u32 = "ts_menu_poll"
+    fn menu_open_new_window() = "ts_menu_open_new_window"
 }
 
 pub fn sync_extra_columns_mask(cols: Vec<TableColumn>) needs { MdBridge } {
@@ -224,11 +225,8 @@ pub fn start_thumb_async(path: str, max_w: u32, max_h: u32, page_no: u32) -> u64
     MdBridge.thumb_start(pb.view_of(), max_w, max_h, page_no)
 }
 
-pub fn open_new_window() needs { std.sys.Process } {
-    let cmd = std.sys.command("/usr/bin/open")
-    cmd.args.push("-n")
-    cmd.args.push("/Applications/Torpedo Search.app")
-    let _: Option<std.sys.Output> = try std.sys.Process.run(cmd)
+pub fn open_new_window() needs { MdBridge } {
+    MdBridge.menu_open_new_window()
 }
 
 pub struct ThumbPoll {

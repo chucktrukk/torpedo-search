@@ -1460,9 +1460,9 @@ static id attach_video_layer_on_main(id player, double preview_w, double top_y, 
     if (!root_layer) return NULL;
 
     CGRect bounds = ((CGRect (*)(id, SEL))objc_msgSend)(view, sel_registerName("bounds"));
-    double w = preview_w - 44.0;
+    double w = preview_w - 46.0;
     if (w < 120.0) w = 120.0;
-    double x = (double)bounds.size.width - preview_w + 22.0;
+    double x = (double)bounds.size.width - preview_w + 23.0;
     if (x < 0.0) x = 0.0;
     double h = (thumb_h > 40.0) ? thumb_h : 210.0;
     BOOL flipped = ((BOOL (*)(id, SEL))objc_msgSend)(root_layer, sel_registerName("isGeometryFlipped"));
@@ -1585,9 +1585,23 @@ static MenuHub g_menu = {
     .target = NULL,
 };
 
+static void ts_open_new_window_async(void) {
+    dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
+        (void)system("/usr/bin/open -n '/Applications/Torpedo Search.app' >/dev/null 2>&1 &");
+    });
+}
+
+void ts_menu_open_new_window(void) {
+    ts_open_new_window_async();
+}
+
 static void ts_menu_action(id self_o, SEL _cmd, id sender) {
     (void)self_o; (void)_cmd;
     long tag = ((long (*)(id, SEL))objc_msgSend)(sender, sel_registerName("tag"));
+    if (tag == 101) {
+        ts_open_new_window_async();
+        return;
+    }
     if (tag > 0) {
         pthread_mutex_lock(&g_menu.mu);
         g_menu.last_cmd = (uint32_t)tag;
@@ -1704,9 +1718,19 @@ uint64_t ts_menu_install(void) {
     add_menu_item(search_m, target, "Next Search", "]", MOD_CMD, 210);
     insert_top_menu(main_menu, search_m, "Search", 3);
 
-    // Append HoudahSpot items to existing View menu (or create if missing)
-    id view_item = ((id (*)(id, SEL, id))objc_msgSend)(main_menu, sel_registerName("itemWithTitle:"), objc_str("View"));
-    id view_m = view_item ? ((id (*)(id, SEL))objc_msgSend)(view_item, sel_registerName("submenu")) : NULL;
+    // Append HoudahSpot items to existing View menu (scan all items so we never create a duplicate View menu)
+    id view_m = NULL;
+    unsigned long mcount = ((unsigned long (*)(id, SEL))objc_msgSend)(main_menu, sel_registerName("numberOfItems"));
+    for (unsigned long mi = 0; mi < mcount; mi++) {
+        id it = ((id (*)(id, SEL, long))objc_msgSend)(main_menu, sel_registerName("itemAtIndex:"), (long)mi);
+        id sub = it ? ((id (*)(id, SEL))objc_msgSend)(it, sel_registerName("submenu")) : NULL;
+        id title_s = sub ? ((id (*)(id, SEL))objc_msgSend)(sub, sel_registerName("title")) : NULL;
+        const char *utf8 = title_s ? ((const char *(*)(id, SEL))objc_msgSend)(title_s, sel_registerName("UTF8String")) : NULL;
+        if (utf8 && strcmp(utf8, "View") == 0) {
+            view_m = sub;
+            break;
+        }
+    }
     if (!view_m) {
         view_m = make_submenu("View");
         insert_top_menu(main_menu, view_m, "View", 4);
@@ -1730,10 +1754,10 @@ uint64_t ts_menu_install(void) {
     return 1;
 }
 
-uint32_t ts_menu_poll(uint64_t *rev_inout, size_t rev_len) {
+uint32_t ts_menu_poll(uint64_t *rev_inout) {
     uint32_t cmd = 0;
     pthread_mutex_lock(&g_menu.mu);
-    if (rev_inout && rev_len >= 1 && g_menu.rev != rev_inout[0]) {
+    if (rev_inout && g_menu.rev != rev_inout[0]) {
         rev_inout[0] = g_menu.rev;
         cmd = g_menu.last_cmd;
     }
