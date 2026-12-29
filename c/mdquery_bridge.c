@@ -1586,18 +1586,20 @@ static MenuHub g_menu = {
 };
 
 void ts_menu_set_window_origin(double x, double y) {
-    Class app_cls = objc_getClass("NSApplication");
-    if (!app_cls) return;
-    id app = ((id (*)(id, SEL))objc_msgSend)((id)app_cls, sel_registerName("sharedApplication"));
-    if (!app) return;
-    id wins = ((id (*)(id, SEL))objc_msgSend)(app, sel_registerName("windows"));
-    if (!wins) return;
-    unsigned long wc = ((unsigned long (*)(id, SEL))objc_msgSend)(wins, sel_registerName("count"));
-    if (wc == 0) return;
-    id win = ((id (*)(id, SEL, unsigned long))objc_msgSend)(wins, sel_registerName("objectAtIndex:"), 0);
-    if (!win) return;
-    CGPoint pt = {x, y};
-    ((void (*)(id, SEL, CGPoint))objc_msgSend)(win, sel_registerName("setFrameOrigin:"), pt);
+    dispatch_async(dispatch_get_main_queue(), ^{
+        Class app_cls = objc_getClass("NSApplication");
+        if (!app_cls) return;
+        id app = ((id (*)(id, SEL))objc_msgSend)((id)app_cls, sel_registerName("sharedApplication"));
+        if (!app) return;
+        id wins = ((id (*)(id, SEL))objc_msgSend)(app, sel_registerName("windows"));
+        if (!wins) return;
+        unsigned long wc = ((unsigned long (*)(id, SEL))objc_msgSend)(wins, sel_registerName("count"));
+        if (wc == 0) return;
+        id win = ((id (*)(id, SEL, unsigned long))objc_msgSend)(wins, sel_registerName("objectAtIndex:"), 0);
+        if (!win) return;
+        CGPoint pt = {x, y};
+        ((void (*)(id, SEL, CGPoint))objc_msgSend)(win, sel_registerName("setFrameOrigin:"), pt);
+    });
 }
 
 static void ts_open_new_window_async(void) {
