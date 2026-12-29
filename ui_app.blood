@@ -157,6 +157,7 @@ pub enum Msg {
 
 pub struct AppState {
     pub dark: bool = false
+    pub want_new_window: bool = false
     pub show_raw_query: bool = false
     pub filters_on_left: bool = false
     pub grid_view: bool = false
@@ -610,7 +611,8 @@ pub fn reduce_pure(mut s: AppState, move msg: Msg) -> u8 {
         }
         .NewWindow => {
             s.show_palette = false
-            20u8
+            s.want_new_window = true
+            0u8
         }
         .NewTab => {
             s.show_palette = false
@@ -2047,37 +2049,9 @@ pub fn handle_event(mut s: AppState, move msg: Msg, mut cmds: ui.Cmds<Msg>, mut 
                 cmds.send(Msg.RunSearch)
             }
         }
-        let mcmd = poll_native_menu(mut s.menu_rev)
-        let mmsg: Option<Msg> = if mcmd == 101u32 { .Some(Msg.NewWindow) }
-        else if mcmd == 102u32 { .Some(Msg.NewTab) }
-        else if mcmd == 103u32 { .Some(Msg.CloneTab { idx: s.active_tab_idx }) }
-        else if mcmd == 104u32 { .Some(Msg.CloseTab { idx: s.active_tab_idx }) }
-        else if mcmd == 105u32 { .Some(Msg.ToggleSaveTemplateDrawer) }
-        else if mcmd == 106u32 { .Some(Msg.ClearAll) }
-        else if mcmd == 201u32 { .Some(Msg.RunSearch) }
-        else if mcmd == 202u32 { .Some(Msg.ToggleAiBar) }
-        else if mcmd == 203u32 { .Some(Msg.ToggleCommandPalette) }
-        else if mcmd == 204u32 { .Some(Msg.AddRootRule) }
-        else if mcmd == 205u32 { .Some(Msg.AddSubgroup) }
-        else if mcmd == 206u32 { .Some(Msg.PickScopeFolder) }
-        else if mcmd == 207u32 { .Some(Msg.PickExcludeFolder) }
-        else if mcmd == 208u32 { .Some(Msg.TogglePostFilterBar) }
-        else if mcmd == 209u32 { .Some(Msg.HistoryBack) }
-        else if mcmd == 210u32 { .Some(Msg.HistoryForward) }
-        else if mcmd == 301u32 { .Some(Msg.SetGridView { grid: true }) }
-        else if mcmd == 302u32 { .Some(Msg.SetGridView { grid: false }) }
-        else if mcmd == 303u32 { .Some(Msg.ToggleFiltersLayout) }
-        else if mcmd == 304u32 { .Some(Msg.TogglePreviewPane) }
-        else if mcmd == 305u32 { .Some(Msg.ToggleTheme) }
-        else if mcmd == 306u32 { .Some(Msg.PrevTab) }
-        else if mcmd == 307u32 { .Some(Msg.NextTab) }
-        else { .None }
-        if mmsg is .Some(mm) {
-            handle_event(mut s, move mm, mut cmds, mut sh)
-        }
         cmds.after(std.time.millis(60i64), Msg.PollDrop)
     } else if effect == 20u8 {
-        open_new_window()
+        s.want_new_window = true
     } else if effect == 21u8 {
         if s.selected_idx is .Some(i) && i < s.results.len() {
             s.thumb_gen = start_thumb_async(s.results[i].path, 680u32, 480u32, s.pdf_page)

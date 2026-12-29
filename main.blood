@@ -166,6 +166,90 @@ priv fn render_screenshot(mode: str, out_path: str) -> u8 needs { MdBridge, std.
     if ok { 0u8 } else { 3u8 }
 }
 
+priv struct WindowSlot {
+    sh: ui.Window
+    w: ui.Scene<Msg>
+    state: AppState
+    drv: ui.engine.RunDriver
+    pump: ui.engine.Pump<Msg>
+}
+
+priv fn open_window_slot(home: str, first: bool) -> Option<WindowSlot> needs { MdBridge, std.sys.Env, std.sys.Fs, std.sys.Process, ui.WindowHost } {
+    let store = load_store()
+    let state = initial_state(move store)
+    state.home_dir = home.clone()
+    let (init_items, _, _) = run_spotlight_sync_for_cli(
+        state.compiled_query,
+        state.search_scopes,
+        state.exclude_paths,
+        state.home_dir,
+        state.post_filter,
+        250u64,
+        400u64,
+    ) catch { _ => (Vec.new<SearchResult>(), 0u64, false) }
+    state.has_searched = true
+    sort_search_results(mut init_items, state.sort_col, state.sort_asc)
+    state.results = move init_items
+
+    let theme = if state.dark { ui.tokens.Theme.Dark } else { ui.tokens.Theme.Light }
+    let sh = ui.Window.open(
+        1280.0,
+        820.0,
+        "Torpedo Search",
+        theme,
+        ui.SurfaceMode.Standard { min_w_pt: 900.0, min_h_pt: 560.0 },
+    )
+    if !sh.is_open() { return .None }
+
+    if !state.results.is_empty() {
+        state.selected_idx = .Some(0u64)
+        state.preview_visual_tab = is_visual_preview_ext(state.results[0].ext)
+        let (pv, _) = begin_file_preview(state.results[0].path, state.highlight_terms)
+        state.preview = .Some(move pv)
+        if is_visual_preview_ext(state.results[0].ext) {
+            load_thumb_sync(mut state, mut sh, state.results[0].path)
+        }
+    }
+
+    let w = ui.Scene.open<Msg>(4096u64, 1280.0, 820.0)
+    let _ = install_folder_drop_target()
+    if first {
+        let _ = install_native_menu_bar()
+    }
+    let init_sink = ui.dispatch_prepare(mut w)
+    init_sink.after(std.time.millis(120i64), Msg.PollDrop)
+    ui.dispatch_commit(mut w, move init_sink)
+    let (drv, pump) = ui.engine.RunDriver.begin(mut sh, mut w, 16u64)
+    .Some(WindowSlot { sh: move sh, w: move w, state: move state, drv: move drv, pump: move pump })
+}
+
+priv fn menu_cmd_to_msg(mcmd: u32, active_tab_idx: u64) -> Option<Msg> {
+    if mcmd == 101u32 { .Some(Msg.NewWindow) }
+    else if mcmd == 102u32 { .Some(Msg.NewTab) }
+    else if mcmd == 103u32 { .Some(Msg.CloneTab { idx: active_tab_idx }) }
+    else if mcmd == 104u32 { .Some(Msg.CloseTab { idx: active_tab_idx }) }
+    else if mcmd == 105u32 { .Some(Msg.ToggleSaveTemplateDrawer) }
+    else if mcmd == 106u32 { .Some(Msg.ClearAll) }
+    else if mcmd == 201u32 { .Some(Msg.RunSearch) }
+    else if mcmd == 202u32 { .Some(Msg.ToggleAiBar) }
+    else if mcmd == 203u32 { .Some(Msg.ToggleCommandPalette) }
+    else if mcmd == 204u32 { .Some(Msg.AddRootRule) }
+    else if mcmd == 205u32 { .Some(Msg.AddSubgroup) }
+    else if mcmd == 206u32 { .Some(Msg.PickScopeFolder) }
+    else if mcmd == 207u32 { .Some(Msg.PickExcludeFolder) }
+    else if mcmd == 208u32 { .Some(Msg.TogglePostFilterBar) }
+    else if mcmd == 209u32 { .Some(Msg.HistoryBack) }
+    else if mcmd == 210u32 { .Some(Msg.HistoryForward) }
+    else if mcmd == 301u32 { .Some(Msg.SetGridView { grid: true }) }
+    else if mcmd == 302u32 { .Some(Msg.SetGridView { grid: false }) }
+    else if mcmd == 303u32 { .Some(Msg.ToggleFiltersLayout) }
+    else if mcmd == 304u32 { .Some(Msg.TogglePreviewPane) }
+    else if mcmd == 305u32 { .Some(Msg.ToggleTheme) }
+    else if mcmd == 306u32 { .Some(Msg.PrevTab) }
+    else if mcmd == 307u32 { .Some(Msg.NextTab) }
+    else { .None }
+}
+
 pub fn main() -> u8 {
     provide { std.sys.Host } {
         provide { MdBridge } {
@@ -182,70 +266,81 @@ pub fn main() -> u8 {
                 }
             }
 
-            let store = load_store()
-            let state = initial_state(move store)
-            state.home_dir = std.sys.Env.var("HOME") ?? ""
-            let (init_items, _, _) = run_spotlight_sync_for_cli(
-                state.compiled_query,
-                state.search_scopes,
-                state.exclude_paths,
-                state.home_dir,
-                state.post_filter,
-                250u64,
-                400u64,
-            ) catch { _ => (Vec.new<SearchResult>(), 0u64, false) }
-            state.has_searched = true
-            sort_search_results(mut init_items, state.sort_col, state.sort_asc)
-            state.results = move init_items
-
+            let home = std.sys.Env.var("HOME") ?? ""
             provide { ui.WindowHost } {
-                let sh = ui.Window.open(
-                    1280.0,
-                    820.0,
-                    "Torpedo Search",
-                    ui.tokens.Theme.Light,
-                    ui.SurfaceMode.Standard { min_w_pt: 900.0, min_h_pt: 560.0 },
-                )
-                if !sh.is_open() { return 2u8 }
-                defer sh.close()
-
-                if !state.results.is_empty() {
-                    state.selected_idx = .Some(0u64)
-                    state.preview_visual_tab = is_visual_preview_ext(state.results[0].ext)
-                    let (pv, _) = begin_file_preview(state.results[0].path, state.highlight_terms)
-                    state.preview = .Some(move pv)
-                    if is_visual_preview_ext(state.results[0].ext) {
-                        load_thumb_sync(mut state, mut sh, state.results[0].path)
-                    }
+                let first_slot = open_window_slot(home, true)
+                let windows: Vec<WindowSlot> = []
+                if first_slot is .Some(ws) {
+                    windows.push(move ws)
+                } else {
+                    return 2u8
                 }
 
-                let w = ui.Scene.open<Msg>(4096u64, 1280.0, 820.0)
-                let _ = install_folder_drop_target()
-                let _ = install_native_menu_bar()
-                let init_sink = ui.dispatch_prepare(mut w)
-                init_sink.after(std.time.millis(120i64), Msg.PollDrop)
-                ui.dispatch_commit(mut w, move init_sink)
-                let (drv, pump) = ui.engine.RunDriver.begin(mut sh, mut w, 16u64)
-                let clean = false
-                defer { if !clean { drv.abort(mut w) } }
-                loop {
-                    match move pump {
-                        .Done => break
-                        .Draw => {
-                            draw_app(state, mut w.draft)
-                            let (next_d, next_p) = ui.engine.RunDriver.after_draw(move drv, mut sh, mut w, 16u64)
-                            drv = move next_d
-                            pump = move next_p
+                let menu_rev: u64 = 0u64
+                while !windows.is_empty() {
+                    let spawn_new = false
+                    let mcmd = poll_native_menu(mut menu_rev)
+                    if mcmd == 101u32 {
+                        spawn_new = true
+                    } else if mcmd != 0u32 {
+                        // Route menu command to the focused/key window (default last opened)
+                        let target_i = windows.len() - 1u64
+                        for wi in 0..windows.len() {
+                            if windows[wi].sh.panel_has_key_focus() {
+                                target_i = wi
+                            }
                         }
-                        .On { msg } => {
-                            let sink = ui.dispatch_prepare(mut w)
-                            handle_event(mut state, move msg, mut sink, mut sh)
-                            ui.dispatch_commit(mut w, move sink)
-                            pump = .Draw
+                        if menu_cmd_to_msg(mcmd, windows[target_i].state.active_tab_idx) is .Some(mm) {
+                            let sink = ui.dispatch_prepare(mut windows[target_i].w)
+                            handle_event(mut windows[target_i].state, move mm, mut sink, mut windows[target_i].sh)
+                            ui.dispatch_commit(mut windows[target_i].w, move sink)
                         }
                     }
+
+                    let next_windows: Vec<WindowSlot> = []
+                    let total = windows.len()
+                    let wi: u64 = 0u64
+                    for slot in move windows {
+                        let WindowSlot { sh, w, state, drv, pump } = move slot
+                        let wait_ms: u64 = if total == 1u64 { 16u64 } else if wi + 1u64 == total { 8u64 } else { 0u64 }
+                        wi += 1u64
+                        let alive = true
+                        let next_drv = drv
+                        let next_pump: ui.engine.Pump<Msg> = .Done
+                        match move pump {
+                            .Done => {
+                                next_drv.abort(mut w)
+                                sh.close()
+                                alive = false
+                            }
+                            .Draw => {
+                                draw_app(state, mut w.draft)
+                                let (nd, np) = ui.engine.RunDriver.after_draw(move next_drv, mut sh, mut w, wait_ms)
+                                next_drv = move nd
+                                next_pump = move np
+                            }
+                            .On { msg } => {
+                                let sink = ui.dispatch_prepare(mut w)
+                                handle_event(mut state, move msg, mut sink, mut sh)
+                                ui.dispatch_commit(mut w, move sink)
+                                next_pump = .Draw
+                            }
+                        }
+                        if alive {
+                            if state.want_new_window {
+                                state.want_new_window = false
+                                spawn_new = true
+                            }
+                            next_windows.push(WindowSlot { sh: move sh, w: move w, state: move state, drv: move next_drv, pump: move next_pump })
+                        }
+                    }
+                    if spawn_new {
+                        if open_window_slot(home, false) is .Some(nw) {
+                            next_windows.push(move nw)
+                        }
+                    }
+                    windows = move next_windows
                 }
-                clean = true
                 0u8
             }
         }

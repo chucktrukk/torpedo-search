@@ -1339,13 +1339,6 @@ static BOOL ts_perform_drag(id self_v, SEL _cmd, id sender) {
 }
 
 uint64_t ts_drop_install(void) {
-    pthread_mutex_lock(&g_drop.mu);
-    if (g_drop.installed) {
-        pthread_mutex_unlock(&g_drop.mu);
-        return 1;
-    }
-    pthread_mutex_unlock(&g_drop.mu);
-
     Class nsapp_cls = objc_getClass("NSApplication");
     if (!nsapp_cls) return 0;
     id app = ((id (*)(id, SEL))objc_msgSend)((id)nsapp_cls, sel_registerName("sharedApplication"));
@@ -1356,26 +1349,30 @@ uint64_t ts_drop_install(void) {
     unsigned long wc = ((unsigned long (*)(id, SEL))objc_msgSend)(wins, sel_registerName("count"));
     if (wc == 0) return 0;
 
-    id win = ((id (*)(id, SEL, unsigned long))objc_msgSend)(wins, sel_registerName("objectAtIndex:"), 0);
-    if (!win) return 0;
-    id view = ((id (*)(id, SEL))objc_msgSend)(win, sel_registerName("contentView"));
-    if (!view) return 0;
-
-    Class vcls = object_getClass(view);
-    class_replaceMethod(vcls, sel_registerName("draggingEntered:"), (IMP)ts_dragging_entered, "Q@:@");
-    class_replaceMethod(vcls, sel_registerName("draggingUpdated:"), (IMP)ts_dragging_updated, "Q@:@");
-    class_replaceMethod(vcls, sel_registerName("draggingExited:"), (IMP)ts_dragging_exited, "v@:@");
-    class_replaceMethod(vcls, sel_registerName("performDragOperation:"), (IMP)ts_perform_drag, "B@:@");
-
     Class arr_cls = objc_getClass("NSArray");
     id file_type = objc_str("public.file-url");
     id types = ((id (*)(id, SEL, id))objc_msgSend)((id)arr_cls, sel_registerName("arrayWithObject:"), file_type);
-    ((void (*)(id, SEL, id))objc_msgSend)(view, sel_registerName("registerForDraggedTypes:"), types);
 
-    pthread_mutex_lock(&g_drop.mu);
-    g_drop.installed = 1;
-    pthread_mutex_unlock(&g_drop.mu);
-    return 1;
+    int hooked_any = 0;
+    for (unsigned long i = 0; i < wc; i++) {
+        id win = ((id (*)(id, SEL, unsigned long))objc_msgSend)(wins, sel_registerName("objectAtIndex:"), i);
+        if (!win) continue;
+        id view = ((id (*)(id, SEL))objc_msgSend)(win, sel_registerName("contentView"));
+        if (!view) continue;
+        pthread_mutex_lock(&g_drop.mu);
+        if (!g_drop.installed) {
+            Class vcls = object_getClass(view);
+            class_replaceMethod(vcls, sel_registerName("draggingEntered:"), (IMP)ts_dragging_entered, "Q@:@");
+            class_replaceMethod(vcls, sel_registerName("draggingUpdated:"), (IMP)ts_dragging_updated, "Q@:@");
+            class_replaceMethod(vcls, sel_registerName("draggingExited:"), (IMP)ts_dragging_exited, "v@:@");
+            class_replaceMethod(vcls, sel_registerName("performDragOperation:"), (IMP)ts_perform_drag, "B@:@");
+            g_drop.installed = 1;
+        }
+        pthread_mutex_unlock(&g_drop.mu);
+        ((void (*)(id, SEL, id))objc_msgSend)(view, sel_registerName("registerForDraggedTypes:"), types);
+        hooked_any = 1;
+    }
+    return hooked_any ? 1 : 0;
 }
 
 // state_out[0] = hovering (0/1), state_out[1] = hover_y_px, state_out[2] = rev, state_out[3] = drop_y_px
@@ -1446,11 +1443,14 @@ static id attach_video_layer_on_main(id player, double preview_w, double top_y, 
     if (!nsapp_cls || !pl_cls || !player) return NULL;
     id app = ((id (*)(id, SEL))objc_msgSend)((id)nsapp_cls, sel_registerName("sharedApplication"));
     if (!app) return NULL;
-    id wins = ((id (*)(id, SEL))objc_msgSend)(app, sel_registerName("windows"));
-    if (!wins) return NULL;
-    unsigned long wc = ((unsigned long (*)(id, SEL))objc_msgSend)(wins, sel_registerName("count"));
-    if (wc == 0) return NULL;
-    id win = ((id (*)(id, SEL, unsigned long))objc_msgSend)(wins, sel_registerName("objectAtIndex:"), 0);
+    id win = ((id (*)(id, SEL))objc_msgSend)(app, sel_registerName("keyWindow"));
+    if (!win) {
+        id wins = ((id (*)(id, SEL))objc_msgSend)(app, sel_registerName("windows"));
+        if (!wins) return NULL;
+        unsigned long wc = ((unsigned long (*)(id, SEL))objc_msgSend)(wins, sel_registerName("count"));
+        if (wc == 0) return NULL;
+        win = ((id (*)(id, SEL, unsigned long))objc_msgSend)(wins, sel_registerName("objectAtIndex:"), 0);
+    }
     if (!win) return NULL;
     id view = ((id (*)(id, SEL))objc_msgSend)(win, sel_registerName("contentView"));
     if (!view) return NULL;
@@ -1616,10 +1616,6 @@ static void wake_run_loop(void) {
 static void ts_menu_action(id self_o, SEL _cmd, id sender) {
     (void)self_o; (void)_cmd;
     long tag = ((long (*)(id, SEL))objc_msgSend)(sender, sel_registerName("tag"));
-    if (tag == 101) {
-        ts_open_new_window_async();
-        return;
-    }
     if (tag > 0) {
         pthread_mutex_lock(&g_menu.mu);
         g_menu.last_cmd = (uint32_t)tag;
