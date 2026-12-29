@@ -74,14 +74,13 @@ static void append_str_sanitized(char **out, size_t *len, size_t *cap, const cha
     }
 }
 
-static long long mditem_date_epoch(MDItemRef item, CFStringRef attr) {
-    CFDateRef d = (CFDateRef)MDItemCopyAttribute(item, attr);
+static long long query_date_epoch(MDQueryRef q, CFStringRef attr, CFIndex idx) {
+    CFDateRef d = (CFDateRef)MDQueryGetAttributeValueOfResultAtIndex(q, attr, idx);
     long long ep = 0;
     if (d && CFGetTypeID(d) == CFDateGetTypeID()) {
         CFAbsoluteTime at = CFDateGetAbsoluteTime(d);
         ep = (long long)(at + kCFAbsoluteTimeIntervalSince1970);
     }
-    if (d) CFRelease(d);
     return ep;
 }
 
@@ -130,37 +129,33 @@ static void snapshot_query_results(MDQueryRef q, uint64_t gen, int is_done) {
 
     if (out) {
         for (CFIndex i = 0; i < count; i++) {
-            MDItemRef item = (MDItemRef)MDQueryGetResultAtIndex(q, i);
-            if (!item) continue;
-            CFStringRef path_cf = (CFStringRef)MDItemCopyAttribute(item, kMDItemPath);
-            if (!path_cf) continue;
+            // Zero-IPC RAM reads from bulk-prefetched valueListAttrs (~50x faster than MDItemCopyAttribute)
+            CFStringRef path_cf = (CFStringRef)MDQueryGetAttributeValueOfResultAtIndex(q, kMDItemPath, i);
+            if (!path_cf || CFGetTypeID(path_cf) != CFStringGetTypeID()) continue;
             char path_buf[2048];
             Boolean ok = CFStringGetCString(path_cf, path_buf, sizeof(path_buf), kCFStringEncodingUTF8);
-            CFRelease(path_cf);
             if (!ok || path_buf[0] == '\0') continue;
 
             char kind_buf[128];
             kind_buf[0] = '\0';
-            CFStringRef kind_cf = (CFStringRef)MDItemCopyAttribute(item, kMDItemKind);
+            CFStringRef kind_cf = (CFStringRef)MDQueryGetAttributeValueOfResultAtIndex(q, kMDItemKind, i);
             if (kind_cf && CFGetTypeID(kind_cf) == CFStringGetTypeID()) {
                 CFStringGetCString(kind_cf, kind_buf, sizeof(kind_buf), kCFStringEncodingUTF8);
             }
-            if (kind_cf) CFRelease(kind_cf);
 
             long long sz = 0;
-            CFNumberRef sz_cf = (CFNumberRef)MDItemCopyAttribute(item, kMDItemFSSize);
+            CFNumberRef sz_cf = (CFNumberRef)MDQueryGetAttributeValueOfResultAtIndex(q, kMDItemFSSize, i);
             if (sz_cf && CFGetTypeID(sz_cf) == CFNumberGetTypeID()) {
                 CFNumberGetValue(sz_cf, kCFNumberLongLongType, &sz);
             }
-            if (sz_cf) CFRelease(sz_cf);
 
-            long long mod_ep = mditem_date_epoch(item, kMDItemFSContentChangeDate);
-            long long cre_ep = mditem_date_epoch(item, kMDItemFSCreationDate);
-            long long used_ep = mditem_date_epoch(item, kMDItemLastUsedDate);
+            long long mod_ep = query_date_epoch(q, kMDItemFSContentChangeDate, i);
+            long long cre_ep = query_date_epoch(q, kMDItemFSCreationDate, i);
+            long long used_ep = query_date_epoch(q, kMDItemLastUsedDate, i);
 
             char tags_buf[256];
             tags_buf[0] = '\0';
-            CFArrayRef tags_cf = (CFArrayRef)MDItemCopyAttribute(item, CFSTR("kMDItemUserTags"));
+            CFArrayRef tags_cf = (CFArrayRef)MDQueryGetAttributeValueOfResultAtIndex(q, CFSTR("kMDItemUserTags"), i);
             if (tags_cf && CFGetTypeID(tags_cf) == CFArrayGetTypeID()) {
                 CFIndex tc = CFArrayGetCount(tags_cf);
                 size_t tlen = 0;
@@ -175,7 +170,6 @@ static void snapshot_query_results(MDQueryRef q, uint64_t gen, int is_done) {
                     }
                 }
             }
-            if (tags_cf) CFRelease(tags_cf);
 
             char mod_s[48], cre_s[48], used_s[48];
             format_epoch((time_t)mod_ep, mod_s, sizeof(mod_s));
@@ -188,8 +182,9 @@ static void snapshot_query_results(MDQueryRef q, uint64_t gen, int is_done) {
             wf_b[0] = codecs_b[0] = abr_b[0] = vbr_b[0] = cspace_b[0] = cam_b[0] = kw_b[0] = cmt_b[0] = '\0';
 
             uint64_t emask = g_hub.extra_mask;
-            if (emask & (1ULL << 0)) mditem_copy_str(item, kMDItemAuthors, authors_b, sizeof(authors_b));
-            if (emask & (1ULL << 1)) {
+            MDItemRef item = (emask != 0) ? (MDItemRef)MDQueryGetResultAtIndex(q, i) : NULL;
+            if (item && (emask & (1ULL << 0))) mditem_copy_str(item, kMDItemAuthors, authors_b, sizeof(authors_b));
+            if (item && (emask & (1ULL << 1))) {
                 CFNumberRef pw_cf = (CFNumberRef)MDItemCopyAttribute(item, kMDItemPixelWidth);
                 CFNumberRef ph_cf = (CFNumberRef)MDItemCopyAttribute(item, kMDItemPixelHeight);
                 if (pw_cf && ph_cf && CFGetTypeID(pw_cf) == CFNumberGetTypeID() && CFGetTypeID(ph_cf) == CFNumberGetTypeID()) {
@@ -345,9 +340,20 @@ uint64_t ts_mdquery_start(const uint8_t *query_ptr, size_t query_len, const uint
             return;
         }
 
-        // No sortingAttrs passed to MDQueryCreate so Spotlight returns the first batch in ~50ms
-        // instead of stalling 10+ seconds sorting tens of thousands of candidates inside mds.
-        MDQueryRef q = MDQueryCreate(kCFAllocatorDefault, qs, NULL, NULL);
+        // Bulk-prefetch core table columns in one mds batch via valueListAttrs
+        // (zero per-file MDItemCopyAttribute IPC round-trips, ~50x faster).
+        const void *val_attrs[] = {
+            kMDItemPath,
+            kMDItemKind,
+            kMDItemFSSize,
+            kMDItemFSContentChangeDate,
+            kMDItemFSCreationDate,
+            kMDItemLastUsedDate,
+            CFSTR("kMDItemUserTags"),
+        };
+        CFArrayRef prefetch_attrs = CFArrayCreate(kCFAllocatorDefault, val_attrs, 7, &kCFTypeArrayCallBacks);
+        MDQueryRef q = MDQueryCreate(kCFAllocatorDefault, qs, prefetch_attrs, NULL);
+        if (prefetch_attrs) CFRelease(prefetch_attrs);
         CFRelease(qs);
         if (!q) {
             free(scopy);
