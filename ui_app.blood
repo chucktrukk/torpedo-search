@@ -318,7 +318,7 @@ priv fn parse_op_str(s: str, f: CriterionField) -> RelOp {
     default_op_for_field(f)
 }
 
-priv fn apply_ai_spec(mut s: AppState, spec: AiSearchSpec) {
+pub fn apply_ai_spec(mut s: AppState, spec: AiSearchSpec) {
     if !spec.title.is_empty() {
         s.active_title = spec.title.clone()
     } else {

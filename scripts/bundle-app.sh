@@ -66,4 +66,7 @@ cp -R "$BUNDLE_DIR" "$INSTALL_DIR"
 touch "$INSTALL_DIR"
 /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "$INSTALL_DIR" >/dev/null 2>&1 || true
 
-echo "Installed: $INSTALL_DIR"
+mkdir -p "$HOME/.local/bin"
+ln -sf "$INSTALL_DIR/Contents/MacOS/$APP_NAME" "$HOME/.local/bin/torpedo-search"
+
+echo "Installed: $INSTALL_DIR (CLI: $HOME/.local/bin/torpedo-search)"

@@ -291,7 +291,7 @@ pub fn all_column_kinds() -> Vec<ColumnKind> {
     ]
 }
 
-@derive(Eq, Show)
+@derive(Eq, Show, std.Json)
 pub struct SearchResult {
     pub path: str
     pub name: str
@@ -308,14 +308,14 @@ pub struct SearchResult {
     pub tags: Vec<str> = []
 }
 
-@derive(Eq, Show)
+@derive(Eq, Show, std.Json)
 pub struct PreviewSnippet {
     pub line_no: u64
     pub text: str
     pub matched: bool = false
 }
 
-@derive(Eq, Show)
+@derive(Eq, Show, std.Json)
 pub struct FileMeta {
     pub kind: str = ""
     pub size_bytes: u64 = 0u64
@@ -356,7 +356,7 @@ pub struct AiSearchSpec {
     pub tags: Vec<str> = []
 }
 
-@derive(Eq, Show)
+@derive(Eq, Show, std.Json)
 pub struct FilePreview {
     pub path: str
     pub status: str = ""

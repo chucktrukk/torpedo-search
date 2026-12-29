@@ -1,0 +1,351 @@
+namespace torpedo_search;
+
+// Agent- and script-ready JSON-first CLI sharing the exact same Spotlight MDQuery,
+// criteria, exclusion, template, tag class, preview, and OpenCode AI engine as the GUI.
+
+@derive(std.Json)
+pub struct CliSearchOutput {
+    pub query: str
+    pub count: u64
+    pub elapsed_ms: u64
+    pub results: Vec<SearchResult>
+}
+
+@derive(std.Json)
+pub struct CliAiOutput {
+    pub spec: AiSearchSpec
+    pub query: str
+    pub count: u64
+    pub results: Vec<SearchResult>
+}
+
+priv fn write_stdout(s: str) needs { std.sys.Stdio } {
+    let _ = try std.sys.Stdio.write_out(std.bytes.of_str(s).view_of())
+}
+
+priv fn print_cli_help() -> u8 needs { std.sys.Stdio } {
+    let help = """
+Torpedo Search CLI & GUI (same engine, templates, tag classes, previews, and AI builder)
+
+Usage:
+  torpedo-search                                  Launch native desktop app
+  torpedo-search search [QUERY] [OPTIONS]         Run Spotlight search with exclusions & filters
+  torpedo-search template list [--json]           List saved templates
+  torpedo-search template run <NAME> [--json]     Run a saved template by name
+  torpedo-search tags list [--json]               List saved tag classes
+  torpedo-search tags run <CLASS> [--json]        Search files matching a saved tag class
+  torpedo-search preview <PATH> [--terms a,b] [--json]
+                                                  Extract MDItem metadata + matched text snippets
+  torpedo-search ai "<REQUEST>" [--run] [--json]  Build (and optionally run) search via OpenCode
+  torpedo-search --bench                          Benchmark built-in templates
+
+Search options:
+  --scope PATH       Folder to search (repeatable; defaults to ~)
+  --exclude PATH     Folder to exclude (repeatable; defaults to ~/Library)
+  --tag TAG          Finder tag filter (repeatable)
+  --filter TEXT      Post-query substring filter on path/name
+  --regex PAT        Post-query regex filter on path/name
+  --sort COL         name | kind | modified | created | used | size
+  --desc             Sort descending
+  --limit N          Max results (default 100)
+  --json             Emit structured JSON for agents and scripts
+"""
+    write_stdout(help)
+    0u8
+}
+
+priv fn parse_sort_col(s: str) -> ColumnKind {
+    if s == "kind" { return .Kind }
+    if s == "modified" { return .DateModified }
+    if s == "created" { return .DateCreated }
+    if s == "used" { return .DateLastUsed }
+    if s == "size" { return .FileSize }
+    if s == "folder" { return .ParentFolder }
+    if s == "path" { return .FilePath }
+    if s == "ext" { return .FileExtension }
+    .Name
+}
+
+priv fn emit_results(q: str, ms: u64, move items: Vec<SearchResult>, as_json: bool) needs { std.sys.Stdio } {
+    if as_json {
+        let out = CliSearchOutput {
+            query: q.clone()
+            count: items.len()
+            elapsed_ms: ms
+            results: move items
+        }
+        let j = std.json.encode(out)
+        write_stdout("$j\n")
+        return
+    }
+    for r in items {
+        write_stdout("${r.path}\n")
+    }
+}
+
+priv fn cli_search(args: Vec<str>) -> u8 needs { MdBridge, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    let home = std.sys.Env.var("HOME") ?? ""
+    let query_parts: Vec<str> = []
+    let scopes: Vec<str> = []
+    let excludes: Vec<str> = []
+    let tags: Vec<str> = []
+    let pf = PostFilter {}
+    let sort_col = ColumnKind.Name
+    let sort_asc = true
+    let limit: u64 = 100u64
+    let as_json = false
+
+    let i: u64 = 1u64
+    while i < args.len() {
+        let a = args[i]
+        if a == "--json" { as_json = true; i += 1u64 }
+        else if a == "--desc" { sort_asc = false; i += 1u64 }
+        else if a == "--scope" && i + 1u64 < args.len() { scopes.push(args[i + 1u64].clone()); i += 2u64 }
+        else if a == "--exclude" && i + 1u64 < args.len() { excludes.push(args[i + 1u64].clone()); i += 2u64 }
+        else if a == "--tag" && i + 1u64 < args.len() { tags.push(args[i + 1u64].clone()); i += 2u64 }
+        else if a == "--filter" && i + 1u64 < args.len() { pf.mode = .Contains; pf.pattern = args[i + 1u64].clone(); i += 2u64 }
+        else if a == "--regex" && i + 1u64 < args.len() { pf.mode = .RegexInclude; pf.pattern = args[i + 1u64].clone(); i += 2u64 }
+        else if a == "--sort" && i + 1u64 < args.len() { sort_col = parse_sort_col(args[i + 1u64]); i += 2u64 }
+        else if a == "--limit" && i + 1u64 < args.len() {
+            let parsed: Option<u64> = try std.num.parse_u64(args[i + 1u64])
+            if parsed is .Some(n) && n > 0u64 { limit = n }
+            i += 2u64
+        } else {
+            query_parts.push(a.clone())
+            i += 1u64
+        }
+    }
+
+    if scopes.is_empty() { scopes.push("~") }
+    if excludes.is_empty() { excludes.push("~/Library") }
+
+    let q_text = std.text.join(query_parts, " ")
+    let empty_group = CriteriaGroup { id: 1u64, bool_op: .All, rules: [], subgroups: [] }
+    let (compiled, _) = build_combined_spotlight_query(q_text, empty_group, tags, false)
+    if compiled.is_empty() {
+        write_stdout("{\"error\":\"Provide a search query or --tag\"}\n")
+        return 1u8
+    }
+
+    let (items, ms, failed) = run_spotlight_sync_for_cli(
+        compiled,
+        scopes,
+        excludes,
+        home,
+        pf,
+        limit,
+        5000u64,
+    ) catch { _ => (Vec.new<SearchResult>(), 0u64, true) }
+    if failed {
+        write_stdout("{\"error\":\"Spotlight query failed\"}\n")
+        return 1u8
+    }
+    sort_search_results(mut items, sort_col, sort_asc)
+    emit_results(compiled, ms, move items, as_json)
+    0u8
+}
+
+priv fn cli_template(args: Vec<str>) -> u8 needs { MdBridge, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    let store = load_store()
+    let home = std.sys.Env.var("HOME") ?? ""
+    let sub = if args.len() > 1u64 { args[1].clone() } else { "list" }
+    let as_json = args.contains("--json")
+
+    if sub == "list" {
+        if as_json {
+            let j = std.json.encode(store.templates)
+            write_stdout("$j\n")
+        } else {
+            for t in store.templates {
+                write_stdout("${t.name}\n")
+            }
+        }
+        return 0u8
+    }
+
+    if sub == "run" && args.len() > 2u64 {
+        let target = args[2]
+        let limit: u64 = 100u64
+        for i in 3..args.len() {
+            if args[i] == "--limit" && i + 1u64 < args.len() {
+                let p: Option<u64> = try std.num.parse_u64(args[i + 1u64])
+                if p is .Some(n) && n > 0u64 { limit = n }
+            }
+        }
+        for t in store.templates {
+            if t.name == target {
+                let (compiled, _) = build_combined_spotlight_query(t.quick_query, t.root_group, t.active_tags, false)
+                let (items, ms, _) = run_spotlight_sync_for_cli(
+                    compiled,
+                    t.search_scopes,
+                    t.exclude_paths,
+                    home,
+                    t.post_filter,
+                    limit,
+                    5000u64,
+                ) catch { _ => (Vec.new<SearchResult>(), 0u64, true) }
+                sort_search_results(mut items, .Name, true)
+                emit_results(compiled, ms, move items, as_json)
+                return 0u8
+            }
+        }
+        write_stdout("{\"error\":\"Template not found\"}\n")
+        return 1u8
+    }
+
+    print_cli_help()
+}
+
+priv fn cli_tags(args: Vec<str>) -> u8 needs { MdBridge, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    let store = load_store()
+    let home = std.sys.Env.var("HOME") ?? ""
+    let sub = if args.len() > 1u64 { args[1].clone() } else { "list" }
+    let as_json = args.contains("--json")
+
+    if sub == "list" {
+        if as_json {
+            let j = std.json.encode(store.tag_classes)
+            write_stdout("$j\n")
+        } else {
+            for tc in store.tag_classes {
+                let joined = std.text.join(tc.tags, ", ")
+                write_stdout("${tc.name}\t$joined\n")
+            }
+        }
+        return 0u8
+    }
+
+    if sub == "run" && args.len() > 2u64 {
+        let target = args[2]
+        for tc in store.tag_classes {
+            if tc.name == target {
+                let empty_group = CriteriaGroup { id: 1u64, bool_op: .All, rules: [], subgroups: [] }
+                let (compiled, _) = build_combined_spotlight_query("", empty_group, tc.tags, tc.match_all)
+                let (items, ms, _) = run_spotlight_sync_for_cli(
+                    compiled,
+                    ["~"],
+                    ["~/Library"],
+                    home,
+                    PostFilter {},
+                    100u64,
+                    5000u64,
+                ) catch { _ => (Vec.new<SearchResult>(), 0u64, true) }
+                sort_search_results(mut items, .Name, true)
+                emit_results(compiled, ms, move items, as_json)
+                return 0u8
+            }
+        }
+        write_stdout("{\"error\":\"Tag class not found\"}\n")
+        return 1u8
+    }
+
+    print_cli_help()
+}
+
+priv fn cli_preview(args: Vec<str>) -> u8 needs { MdBridge, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    if args.len() < 2u64 { return print_cli_help() }
+    let path = args[1]
+    let as_json = args.contains("--json")
+    let terms: Vec<str> = []
+    for i in 2..args.len() {
+        if args[i] == "--terms" && i + 1u64 < args.len() {
+            for t in args[i + 1u64].split(",") {
+                let ct = t.trim()
+                if !ct.is_empty() { terms.push(move ct) }
+            }
+        }
+    }
+    let (pv, pgen) = begin_file_preview(path, terms)
+    if pgen != 0u64 {
+        for _ in 0..50 {
+            if poll_file_preview(pgen, mut pv, terms) { break }
+            let sc = std.sys.command("/bin/sleep")
+            sc.args.push("0.04")
+            let _: Option<std.sys.Output> = try std.sys.Process.run(sc)
+        }
+    }
+    if as_json {
+        let j = std.json.encode(pv)
+        write_stdout("$j\n")
+        return 0u8
+    }
+    write_stdout("${pv.path}\nKind: ${pv.meta.kind}\nSize: ${format_size(pv.meta.size_bytes)}\nModified: ${pv.meta.modified}\n")
+    for sn in pv.lines {
+        write_stdout("${sn.line_no}: ${sn.text}\n")
+    }
+    0u8
+}
+
+priv fn cli_ai(args: Vec<str>) -> u8 needs { MdBridge, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    if args.len() < 2u64 { return print_cli_help() }
+    let home = std.sys.Env.var("HOME") ?? ""
+    let do_run = args.contains("--run")
+    let as_json = args.contains("--json")
+    let parts: Vec<str> = []
+    for i in 1..args.len() {
+        if args[i] != "--run" && args[i] != "--json" {
+            parts.push(args[i].clone())
+        }
+    }
+    let req = std.text.join(parts, " ")
+    let gen = start_ai_search_async(req)
+    let raw = ""
+    for _ in 0..200 {
+        let (done, out) = poll_ai_search_async(gen)
+        if done {
+            raw = move out
+            break
+        }
+        let sc = std.sys.command("/bin/sleep")
+        sc.args.push("0.1")
+        let _: Option<std.sys.Output> = try std.sys.Process.run(sc)
+    }
+    let parsed = parse_ai_search_spec(raw)
+    let .Some(spec) = parsed else {
+        write_stdout("{\"error\":\"OpenCode returned invalid search JSON\"}\n")
+        return 1u8
+    }
+    let st = initial_state(default_store())
+    apply_ai_spec(mut st, spec.clone())
+    let items: Vec<SearchResult> = []
+    if do_run {
+        let (found, _, _) = run_spotlight_sync_for_cli(
+            st.compiled_query,
+            st.search_scopes,
+            st.exclude_paths,
+            home,
+            st.post_filter,
+            100u64,
+            5000u64,
+        ) catch { _ => (Vec.new<SearchResult>(), 0u64, true) }
+        items = move found
+        sort_search_results(mut items, .Name, true)
+    }
+    if as_json || !do_run {
+        let out = CliAiOutput {
+            spec: move spec
+            query: st.compiled_query.clone()
+            count: items.len()
+            results: move items
+        }
+        let j = std.json.encode(out)
+        write_stdout("$j\n")
+        return 0u8
+    }
+    for r in items {
+        write_stdout("${r.path}\n")
+    }
+    0u8
+}
+
+pub fn dispatch_cli(args: Vec<str>) -> Option<u8> needs { MdBridge, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    if args.is_empty() { return .None }
+    let cmd = args[0]
+    if cmd == "--help" || cmd == "-h" || cmd == "help" { return .Some(print_cli_help()) }
+    if cmd == "search" { return .Some(cli_search(args)) }
+    if cmd == "template" { return .Some(cli_template(args)) }
+    if cmd == "tags" { return .Some(cli_tags(args)) }
+    if cmd == "preview" { return .Some(cli_preview(args)) }
+    if cmd == "ai" { return .Some(cli_ai(args)) }
+    .None
+}
