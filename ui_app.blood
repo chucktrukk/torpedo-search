@@ -611,8 +611,7 @@ pub fn reduce_pure(mut s: AppState, move msg: Msg) -> u8 {
         }
         .NewWindow => {
             s.show_palette = false
-            s.want_new_window = true
-            0u8
+            20u8
         }
         .NewTab => {
             s.show_palette = false
@@ -2051,7 +2050,7 @@ pub fn handle_event(mut s: AppState, move msg: Msg, mut cmds: ui.Cmds<Msg>, mut 
         }
         cmds.after(std.time.millis(60i64), Msg.PollDrop)
     } else if effect == 20u8 {
-        s.want_new_window = true
+        open_new_window()
     } else if effect == 21u8 {
         if s.selected_idx is .Some(i) && i < s.results.len() {
             s.thumb_gen = start_thumb_async(s.results[i].path, 680u32, 480u32, s.pdf_page)

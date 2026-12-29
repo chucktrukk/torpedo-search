@@ -1587,7 +1587,7 @@ static MenuHub g_menu = {
 
 static void ts_open_new_window_async(void) {
     dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
-        (void)system("/usr/bin/open -n '/Applications/Torpedo Search.app' >/dev/null 2>&1 &");
+        (void)system("'/Applications/Torpedo Search.app/Contents/MacOS/Torpedo Search' --child-window >/dev/null 2>&1 &");
     });
 }
 
@@ -1616,6 +1616,10 @@ static void wake_run_loop(void) {
 static void ts_menu_action(id self_o, SEL _cmd, id sender) {
     (void)self_o; (void)_cmd;
     long tag = ((long (*)(id, SEL))objc_msgSend)(sender, sel_registerName("tag"));
+    if (tag == 101) {
+        ts_open_new_window_async();
+        return;
+    }
     if (tag > 0) {
         pthread_mutex_lock(&g_menu.mu);
         g_menu.last_cmd = (uint32_t)tag;

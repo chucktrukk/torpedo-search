@@ -219,7 +219,13 @@ priv fn open_window_slot(home: str, first: bool) -> Option<WindowSlot> needs { M
     let init_sink = ui.dispatch_prepare(mut w)
     init_sink.after(std.time.millis(120i64), Msg.PollDrop)
     ui.dispatch_commit(mut w, move init_sink)
-    let (drv, pump) = ui.engine.RunDriver.begin(mut sh, mut w, 16u64)
+    let (drv, pump) = ui.engine.RunDriver.begin(mut sh, mut w, 0u64)
+    if pump is .Draw {
+        draw_app(state, mut w.draft)
+        let (nd, np) = ui.engine.RunDriver.after_draw(move drv, mut sh, mut w, 0u64)
+        drv = move nd
+        pump = move np
+    }
     .Some(WindowSlot { sh: move sh, w: move w, state: move state, drv: move drv, pump: move pump })
 }
 
@@ -266,81 +272,87 @@ pub fn main() -> u8 {
                 }
             }
 
+            let is_child_window = args.len() >= 1u64 && args[0] == "--child-window"
             let home = std.sys.Env.var("HOME") ?? ""
             provide { ui.WindowHost } {
-                let first_slot = open_window_slot(home, true)
-                let windows: Vec<WindowSlot> = []
-                if first_slot is .Some(ws) {
-                    windows.push(move ws)
-                } else {
-                    return 2u8
+                let store = load_store()
+                let state = initial_state(move store)
+                state.home_dir = home.clone()
+                let (init_items, _, _) = run_spotlight_sync_for_cli(
+                    state.compiled_query,
+                    state.search_scopes,
+                    state.exclude_paths,
+                    state.home_dir,
+                    state.post_filter,
+                    250u64,
+                    400u64,
+                ) catch { _ => (Vec.new<SearchResult>(), 0u64, false) }
+                state.has_searched = true
+                sort_search_results(mut init_items, state.sort_col, state.sort_asc)
+                state.results = move init_items
+
+                let theme = if state.dark { ui.tokens.Theme.Dark } else { ui.tokens.Theme.Light }
+                let sh = ui.Window.open(
+                    1280.0,
+                    820.0,
+                    "Torpedo Search",
+                    theme,
+                    ui.SurfaceMode.Standard { min_w_pt: 900.0, min_h_pt: 560.0 },
+                )
+                if !sh.is_open() { return 2u8 }
+                defer sh.close()
+
+                if is_child_window {
+                    let _ = sh.set_dock_icon_visible(false)
                 }
 
+                if !state.results.is_empty() {
+                    state.selected_idx = .Some(0u64)
+                    state.preview_visual_tab = is_visual_preview_ext(state.results[0].ext)
+                    let (pv, _) = begin_file_preview(state.results[0].path, state.highlight_terms)
+                    state.preview = .Some(move pv)
+                    if is_visual_preview_ext(state.results[0].ext) {
+                        load_thumb_sync(mut state, mut sh, state.results[0].path)
+                    }
+                }
+
+                let w = ui.Scene.open<Msg>(4096u64, 1280.0, 820.0)
+                let _ = install_folder_drop_target()
+                let _ = install_native_menu_bar()
+                let init_sink = ui.dispatch_prepare(mut w)
+                init_sink.after(std.time.millis(120i64), Msg.PollDrop)
+                ui.dispatch_commit(mut w, move init_sink)
+                let (drv, pump) = ui.engine.RunDriver.begin(mut sh, mut w, 16u64)
+                let clean = false
+                defer { if !clean { drv.abort(mut w) } }
                 let menu_rev: u64 = 0u64
-                while !windows.is_empty() {
-                    let spawn_new = false
+                loop {
                     let mcmd = poll_native_menu(mut menu_rev)
-                    if mcmd == 101u32 {
-                        spawn_new = true
-                    } else if mcmd != 0u32 {
-                        // Route menu command to the focused/key window (default last opened)
-                        let target_i = windows.len() - 1u64
-                        for wi in 0..windows.len() {
-                            if windows[wi].sh.panel_has_key_focus() {
-                                target_i = wi
-                            }
-                        }
-                        if menu_cmd_to_msg(mcmd, windows[target_i].state.active_tab_idx) is .Some(mm) {
-                            let sink = ui.dispatch_prepare(mut windows[target_i].w)
-                            handle_event(mut windows[target_i].state, move mm, mut sink, mut windows[target_i].sh)
-                            ui.dispatch_commit(mut windows[target_i].w, move sink)
+                    if mcmd != 0u32 {
+                        if menu_cmd_to_msg(mcmd, state.active_tab_idx) is .Some(mm) {
+                            let sink = ui.dispatch_prepare(mut w)
+                            handle_event(mut state, move mm, mut sink, mut sh)
+                            ui.dispatch_commit(mut w, move sink)
+                            pump = .Draw
                         }
                     }
-
-                    let next_windows: Vec<WindowSlot> = []
-                    let total = windows.len()
-                    let wi: u64 = 0u64
-                    for slot in move windows {
-                        let WindowSlot { sh, w, state, drv, pump } = move slot
-                        let wait_ms: u64 = if total == 1u64 { 16u64 } else if wi + 1u64 == total { 8u64 } else { 0u64 }
-                        wi += 1u64
-                        let alive = true
-                        let next_drv = drv
-                        let next_pump: ui.engine.Pump<Msg> = .Done
-                        match move pump {
-                            .Done => {
-                                next_drv.abort(mut w)
-                                sh.close()
-                                alive = false
-                            }
-                            .Draw => {
-                                draw_app(state, mut w.draft)
-                                let (nd, np) = ui.engine.RunDriver.after_draw(move next_drv, mut sh, mut w, wait_ms)
-                                next_drv = move nd
-                                next_pump = move np
-                            }
-                            .On { msg } => {
-                                let sink = ui.dispatch_prepare(mut w)
-                                handle_event(mut state, move msg, mut sink, mut sh)
-                                ui.dispatch_commit(mut w, move sink)
-                                next_pump = .Draw
-                            }
+                    match move pump {
+                        .Done => break
+                        .Draw => {
+                            draw_app(state, mut w.draft)
+                            let (next_d, next_p) = ui.engine.RunDriver.after_draw(move drv, mut sh, mut w, 16u64)
+                            drv = move next_d
+                            pump = move next_p
                         }
-                        if alive {
-                            if state.want_new_window {
-                                state.want_new_window = false
-                                spawn_new = true
-                            }
-                            next_windows.push(WindowSlot { sh: move sh, w: move w, state: move state, drv: move next_drv, pump: move next_pump })
+                        .On { msg } => {
+                            let sink = ui.dispatch_prepare(mut w)
+                            handle_event(mut state, move msg, mut sink, mut sh)
+                            ui.dispatch_commit(mut w, move sink)
+                            pump = .Draw
                         }
                     }
-                    if spawn_new {
-                        if open_window_slot(home, false) is .Some(nw) {
-                            next_windows.push(move nw)
-                        }
-                    }
-                    windows = move next_windows
                 }
+                clean = true
                 0u8
             }
         }
