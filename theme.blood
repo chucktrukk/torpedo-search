@@ -272,18 +272,21 @@ pub fn style_pill_neutral(p: Palette) -> ui.Style {
 
 pub fn style_pill_include(p: Palette) -> ui.Style {
     ui.Style {
-        bg: .Some(p.badge_incl_bg)
-        hover_bg: .Some(p.badge_incl_bg)
-        pressed_bg: .Some(p.badge_incl_bg)
-        pressed_opacity: .Some(0.76)
-        border: .Some(ui.Color.clear())
+        bg: .Some(p.bg)
+        hover_bg: .Some(p.accent_hover)
+        pressed_bg: .Some(p.sidebar_active)
+        pressed_opacity: .Some(0.80)
+        border: .Some(p.border)
         hover_border: .Some(p.tint_blue)
         border_w: 1.0
-        color: .Some(p.badge_incl_fg)
+        color: .Some(p.fg)
         radius: 7.0
         squircle: true
-        pad: ui.Insets.xy(9.0, 4.5)
+        pad: ui.Insets.xy(8.0, 4.0)
         font: font_small_medium()
+        shadow_blur: 2.0
+        shadow_dy: 1.0
+        shadow_alpha: 0.05
         animate: true
         fade_enter: true
         fade_exit: true
@@ -294,22 +297,73 @@ pub fn style_pill_include(p: Palette) -> ui.Style {
 
 pub fn style_pill_exclude(p: Palette) -> ui.Style {
     ui.Style {
-        bg: .Some(p.badge_excl_bg)
-        hover_bg: .Some(p.badge_excl_bg)
-        pressed_bg: .Some(p.badge_excl_bg)
-        pressed_opacity: .Some(0.76)
-        border: .Some(ui.Color.clear())
+        bg: .Some(p.bg)
+        hover_bg: .Some(p.accent_hover)
+        pressed_bg: .Some(p.sidebar_active)
+        pressed_opacity: .Some(0.80)
+        border: .Some(p.border)
         hover_border: .Some(p.tint_red)
         border_w: 1.0
-        color: .Some(p.badge_excl_fg)
+        color: .Some(p.fg)
         radius: 7.0
         squircle: true
-        pad: ui.Insets.xy(9.0, 4.5)
+        pad: ui.Insets.xy(8.0, 4.0)
         font: font_small_medium()
+        shadow_blur: 2.0
+        shadow_dy: 1.0
+        shadow_alpha: 0.05
         animate: true
         fade_enter: true
         fade_exit: true
         enter_dy: -4.0
+        transition: tr_micro()
+    }
+}
+
+pub fn style_rule_bar(p: Palette, active: bool) -> ui.Style {
+    ui.Style {
+        bg: .Some(p.bg)
+        border: .Some(if active { p.input_border } else { p.border })
+        hover_border: .Some(p.tint_blue)
+        border_w: 1.0
+        radius: 8.0
+        squircle: true
+        shadow_blur: 3.0
+        shadow_dy: 1.0
+        shadow_alpha: if active { 0.07 } else { 0.04 }
+        animate: true
+        transition: tr_micro()
+    }
+}
+
+pub fn style_stepper_pill(p: Palette) -> ui.Style {
+    ui.Style {
+        bg: .Some(p.bg)
+        border: .Some(p.border)
+        border_w: 1.0
+        radius: 7.0
+        squircle: true
+        shadow_blur: 2.0
+        shadow_dy: 1.0
+        shadow_alpha: 0.05
+        animate: true
+        transition: tr_micro()
+    }
+}
+
+pub fn style_ghost_preset(p: Palette) -> ui.Style {
+    ui.Style {
+        bg: .Some(p.muted)
+        hover_bg: .Some(p.highlight_bg)
+        pressed_bg: .Some(p.highlight_bg)
+        pressed_opacity: .Some(0.76)
+        color: .Some(p.muted_fg)
+        hover_color: .Some(p.highlight_fg)
+        radius: 5.0
+        squircle: true
+        pad: ui.Insets.xy(6.0, 2.5)
+        font: font_section()
+        animate: true
         transition: tr_micro()
     }
 }

@@ -74,6 +74,7 @@ pub enum Msg {
     CycleRuleField { group_id: u64, rule_id: u64 }
     CycleRuleOp { group_id: u64, rule_id: u64 }
     SetRuleValue { group_id: u64, rule_id: u64, value: str }
+    SetRulePreset { group_id: u64, rule_id: u64, value: str, unit: str }
     RemoveRule { group_id: u64, rule_id: u64 }
     // Scopes, exclusions, post-query filter
     PickScopeFolder
@@ -1122,6 +1123,29 @@ pub fn reduce_pure(mut s: AppState, move msg: Msg) -> u8 {
             recompute_query_preview(mut s)
             1u8
         }
+        .SetRulePreset { group_id, rule_id, value, unit } => {
+            if group_id == s.root_group.id {
+                for i in 0..s.root_group.rules.len() {
+                    if s.root_group.rules[i].id == rule_id {
+                        s.root_group.rules[i].value = value.clone()
+                        if !unit.is_empty() { s.root_group.rules[i].unit = unit.clone() }
+                    }
+                }
+            } else {
+                for gi in 0..s.root_group.subgroups.len() {
+                    if s.root_group.subgroups[gi].id == group_id {
+                        for i in 0..s.root_group.subgroups[gi].rules.len() {
+                            if s.root_group.subgroups[gi].rules[i].id == rule_id {
+                                s.root_group.subgroups[gi].rules[i].value = value.clone()
+                                if !unit.is_empty() { s.root_group.subgroups[gi].rules[i].unit = unit.clone() }
+                            }
+                        }
+                    }
+                }
+            }
+            recompute_query_preview(mut s)
+            1u8
+        }
         .RemoveRule { group_id, rule_id } => {
             if group_id == s.root_group.id {
                 s.root_group.rules = remove_rule_from_vec(s.root_group.rules, rule_id)
@@ -1911,6 +1935,7 @@ pub fn handle_event(mut s: AppState, move msg: Msg, mut cmds: ui.Cmds<Msg>, mut 
         .PickRuleField { .. } => true
         .PickRuleOp { .. } => true
         .PickRuleValue { .. } => true
+        .SetRulePreset { .. } => true
         .PickRuleUnit { .. } => true
         .ToggleColumn { .. } => true
         .ToggleMenuColumn { .. } => true
@@ -3383,8 +3408,19 @@ priv fn draw_header(s: AppState, p: Palette, mut tip: str, mut v: ui.View<Msg>) 
             } else if s.has_searched {
                 let n = s.results.len()
                 let unit = if n == 1u64 { "file" } else { "files" }
-                v.row("hdr-count-pill", ui.Box { w: .Hug, style: st_count }) { mut v =>
-                    v.text("hdr-count", "$n $unit", v.style(ui.Style { color: .Some(p.muted_fg), font: font_section() }))
+                let st_dot = v.style(ui.Style { bg: .Some(if n > 0u64 { p.tint_green } else { p.muted_fg }), radius: 999.0 })
+                let st_pill_anim = v.style(ui.Style {
+                    bg: .Some(p.muted)
+                    radius: 999.0
+                    pad: ui.Insets.xy(9.0, 3.0)
+                    animate: true
+                    fade_enter: true
+                    enter_dy: -3.0
+                    transition: tr_micro()
+                })
+                v.row("hdr-count-pill", ui.Box { w: .Hug, gap: 6.0, align: .Center, style: st_pill_anim }) { mut v =>
+                    v.rect("hdr-cnt-dot", ui.Box { w: .Fixed { pt: 6.0 }, h: .Fixed { pt: 6.0 }, style: st_dot })
+                    v.text("hdr-count", "$n $unit", v.style(ui.Style { color: .Some(if n > 0u64 { p.fg } else { p.muted_fg }), font: font_section() }))
                 }
             }
         }
@@ -3575,21 +3611,17 @@ priv fn draw_criteria_builder(s: AppState, p: Palette, mut v: ui.View<Msg>) {
                         Msg.SetRootBoolOp { op: .None },
                     )
                 }
-                v.row("crit-root-actions", ui.Box { w: .Hug, gap: 6.0, align: .Center }) { mut v =>
-                    v.button_styled("btn-add-rule", "+ Rule", st_btn, Msg.AddRootRule)
-                    v.button_styled("btn-add-group", "+ OR Group", st_btn, Msg.AddSubgroup)
-                }
             }
         }
 
-        // Root rules with clear Where / AND / OR / NOT row connectors
+        // Root rules with metro-line logic rail and unified fixed-column command-strip bars
         for i in 0..s.root_group.rules.len() {
             let conn = if i == 0u64 {
                 if s.root_group.bool_op is .None { "NOT" } else { "Where" }
             } else {
                 connector_word(s.root_group.bool_op)
             }
-            draw_rule_row(s.root_group.id, s.root_group.rules[i], conn, p, p.bg, "r-$i", mut v)
+            draw_rule_row(s.root_group.id, s.root_group.rules[i], s.root_group.bool_op, i == 0u64, conn, true, p, p.bg, "r-$i", mut v)
         }
 
         // Indented subgroups: 44pt left gutter holds the parent AND/OR/NOT connector pill + tree stem,
@@ -3641,7 +3673,7 @@ priv fn draw_criteria_builder(s: AppState, p: Palette, mut v: ui.View<Msg>) {
                         } else {
                             connector_word(sub.bool_op)
                         }
-                        draw_rule_row(sub.id, sub.rules[ri], sconn, p, p.surface_subtle, "sg-$gi-r-$ri", mut v)
+                        draw_rule_row(sub.id, sub.rules[ri], sub.bool_op, ri == 0u64, sconn, false, p, p.surface_subtle, "sg-$gi-r-$ri", mut v)
                     }
                 }
             }
@@ -3649,81 +3681,196 @@ priv fn draw_criteria_builder(s: AppState, p: Palette, mut v: ui.View<Msg>) {
     }
 }
 
-priv fn draw_rule_row(group_id: u64, rule: CriterionRule, conn: str, p: Palette, surface: ui.Color, key_prefix: str, mut v: ui.View<Msg>) {
-    let st_sel = v.style(style_btn_outline(p))
-    let st_field = v.style(style_field(p))
-    let st_ghost = v.style(style_btn_ghost(p, surface))
-    let st_conn = v.style(ui.Style { color: .Some(p.muted_fg), font: font_section() })
+priv fn field_jewel_icon(f: CriterionField, p: Palette) -> (str, ui.Color) {
+    match f {
+        .Name => ("doc.text", p.tint_blue)
+        .TextContent => ("text.magnifyingglass", p.tint_purple)
+        .Kind => ("square.grid.2x2", p.tint_teal)
+        .Extension => ("chevron.left.forwardslash.chevron.right", p.tint_blue)
+        .Tag => ("tag.fill", p.tint_red)
+        .ModifiedDate => ("calendar", p.tint_amber)
+        .CreatedDate => ("calendar.badge.plus", p.tint_amber)
+        .LastOpenedDate => ("clock", p.tint_amber)
+        .FileSizeKb => ("internaldrive", p.tint_teal)
+        .AnyAttribute => ("sparkle.magnifyingglass", p.tint_purple)
+    }
+}
 
+priv fn draw_rule_row(
+    group_id: u64,
+    rule: CriterionRule,
+    group_op: BoolOp,
+    is_first: bool,
+    conn: str,
+    is_root: bool,
+    p: Palette,
+    surface: ui.Color,
+    key_prefix: str,
+    mut v: ui.View<Msg>,
+) {
+    let is_active = (rule.op is .IsSet) || !rule.value.trim().is_empty()
+    let rail_color = match group_op {
+        .All => p.muted_fg
+        .Any => p.tint_amber
+        .None => p.tint_red
+    }
+    let st_conn = v.style(ui.Style { color: .Some(if is_first { p.muted_fg } else { rail_color }), font: font_section() })
+    let st_metro = v.style(ui.Style { bg: .Some(rail_color), radius: 999.0 })
+    let st_bar = v.style(style_rule_bar(p, is_active))
+    let st_accent = v.style(ui.Style { bg: .Some(if is_active { p.tint_blue } else { ui.Color.clear() }), radius: 2.0 })
+    let st_div = v.style(ui.Style { bg: .Some(p.border) })
+    let st_cell_btn = v.style(ui.Style {
+        bg: .Some(p.bg)
+        hover_bg: .Some(p.accent_hover)
+        pressed_bg: .Some(p.sidebar_active)
+        pressed_opacity: .Some(0.78)
+        radius: 6.0
+        pad: ui.Insets.xy(8.0, 5.0)
+        animate: true
+        transition: tr_micro()
+    })
+    let st_cell_txt = v.style(ui.Style { color: .Some(p.fg), font: font_small_medium() })
+    let st_op_txt = v.style(ui.Style { color: .Some(p.muted_fg), font: font_small_medium() })
+    let st_field_in = v.style(style_field_inner(p))
+    let st_preset = v.style(style_ghost_preset(p))
+    let st_step_wrap = v.style(style_stepper_pill(p))
+    let st_step_btn = v.style(ui.Style {
+        bg: .Some(p.bg)
+        hover_bg: .Some(p.accent_hover)
+        pressed_bg: .Some(p.sidebar_active)
+        pressed_opacity: .Some(0.76)
+        radius: 5.0
+        pad: ui.Insets.xy(6.0, 5.0)
+        animate: true
+        transition: tr_micro()
+    })
+
+    let (f_ic, f_col) = field_jewel_icon(rule.field, p)
     let st_row_anim = v.style(ui.Style { animate: true, fade_enter: true, fade_exit: true, enter_dy: -6.0, group_opacity: true, transition: tr_layout() })
-    v.row(key_prefix, ui.Box { gap: 6.0, align: .Center, style: st_row_anim }) { mut v =>
-        v.col("$key_prefix-c", ui.Box { w: .Fixed { pt: 44.0 } }) { mut v =>
+
+    v.row(key_prefix, ui.Box { gap: 8.0, align: .Center, style: st_row_anim }) { mut v =>
+        // Metro-line logic rail (44pt fixed gutter)
+        v.row("$key_prefix-c", ui.Box { w: .Fixed { pt: 44.0 }, gap: 5.0, align: .Center }) { mut v =>
+            if !is_first {
+                v.rect("$key_prefix-rail", ui.Box { w: .Fixed { pt: 2.0 }, h: .Fixed { pt: 14.0 }, style: st_metro })
+            }
             v.text("$key_prefix-ct", conn, st_conn)
         }
-        v.button_styled(
-            "$key_prefix-fld",
-            "${rule.field.label()} ▾",
-            st_sel,
-            Msg.OpenDropdown { target: .RuleField { group_id: group_id, rule_id: rule.id } },
-        )
-        v.button_styled(
-            "$key_prefix-op",
-            "${rule.op.label_for(rule.field)} ▾",
-            st_sel,
-            Msg.OpenDropdown { target: .RuleOp { group_id: group_id, rule_id: rule.id } },
-        )
-        if rule.op is .IsSet {
-            v.spacer("$key_prefix-isset-sp", .Fill, .Fixed { pt: 1.0 })
-        } else if rule.field is .Kind {
-            let kind_lbl = "${display_kind_label(rule.value)} ▾"
-            v.row("$key_prefix-kwrap", ui.Box { w: .Fill }) { mut v =>
-                v.button_styled(
-                    "$key_prefix-kbtn",
-                    kind_lbl,
-                    st_sel,
-                    Msg.OpenDropdown { target: .RuleKindVal { group_id: group_id, rule_id: rule.id } },
-                )
+
+        // Unified elevated command-strip rule bar with fixed-width Field & Operator columns
+        v.row("$key_prefix-bar", ui.Box { w: .Fill, h: .Fixed { pt: 32.0 }, align: .Center, style: st_bar }) { mut v =>
+            // 2.5pt active cobalt indicator edge
+            v.rect("$key_prefix-edge", ui.Box { w: .Fixed { pt: 2.5 }, h: .Fixed { pt: 20.0 }, style: st_accent })
+
+            // Fixed 132pt Field cell with jewel SF Symbol + right-aligned chevron
+            v.row("$key_prefix-fld", ui.Box { w: .Fixed { pt: 132.0 }, h: .Fill, justify: .SpaceBetween, align: .Center, style: st_cell_btn }) { mut v =>
+                v.on_click(Msg.OpenDropdown { target: .RuleField { group_id: group_id, rule_id: rule.id } })
+                v.row("$key_prefix-fld-l", ui.Box { w: .Hug, gap: 6.0, align: .Center }) { mut v =>
+                    v.system_symbol("$key_prefix-fic", f_ic, 13.0, 11.5, 1u8, .Color { color: f_col })
+                    v.text("$key_prefix-ftx", rule.field.label(), st_cell_txt)
+                }
+                v.system_symbol("$key_prefix-fch", "chevron.up.chevron.down", 10.0, 9.5, 1u8, .Color { color: p.muted_fg })
             }
-        } else if rule.field.is_date() || (rule.field is .FileSizeKb) {
-            let u_lbl = if !rule.unit.is_empty() {
-                rule.unit.clone()
-            } else if rule.field.is_date() {
-                "days"
+
+            v.rect("$key_prefix-d1", ui.Box { w: .Fixed { pt: 1.0 }, h: .Fixed { pt: 18.0 }, style: st_div })
+
+            // Fixed 112pt Operator cell with right-aligned chevron
+            v.row("$key_prefix-op", ui.Box { w: .Fixed { pt: 112.0 }, h: .Fill, justify: .SpaceBetween, align: .Center, style: st_cell_btn }) { mut v =>
+                v.on_click(Msg.OpenDropdown { target: .RuleOp { group_id: group_id, rule_id: rule.id } })
+                v.text("$key_prefix-otx", rule.op.label_for(rule.field), st_op_txt)
+                v.system_symbol("$key_prefix-och", "chevron.up.chevron.down", 10.0, 9.5, 1u8, .Color { color: p.muted_fg })
+            }
+
+            v.rect("$key_prefix-d2", ui.Box { w: .Fixed { pt: 1.0 }, h: .Fixed { pt: 18.0 }, style: st_div })
+
+            // Seamless Value cell + 1-click ghost presets
+            if rule.op is .IsSet {
+                v.spacer("$key_prefix-isset-sp", .Fill, .Fixed { pt: 1.0 })
+            } else if rule.field is .Kind {
+                v.row("$key_prefix-kbtn", ui.Box { w: .Fill, h: .Fill, justify: .SpaceBetween, align: .Center, style: st_cell_btn }) { mut v =>
+                    v.on_click(Msg.OpenDropdown { target: .RuleKindVal { group_id: group_id, rule_id: rule.id } })
+                    v.text("$key_prefix-ktx", display_kind_label(rule.value), st_cell_txt)
+                    v.system_symbol("$key_prefix-kch", "chevron.up.chevron.down", 10.0, 9.5, 1u8, .Color { color: p.muted_fg })
+                }
+            } else if rule.field.is_date() || (rule.field is .FileSizeKb) {
+                let u_lbl = if !rule.unit.is_empty() {
+                    rule.unit.clone()
+                } else if rule.field.is_date() {
+                    "days"
+                } else {
+                    "MB"
+                }
+                v.row("$key_prefix-uwrap", ui.Box { w: .Fill, h: .Fill, gap: 4.0, align: .Center, pad: ui.Insets.xy(4.0, 0.0) }) { mut v =>
+                    v.col("$key_prefix-nbox", ui.Box { w: .Fixed { pt: 42.0 } }) { mut v =>
+                        v.field(
+                            "$key_prefix-val",
+                            rule.field.placeholder(),
+                            rule.value,
+                            ui.FieldSpec { h: .Fixed { pt: 28.0 }, style: st_field_in },
+                        ) { move val => Msg.SetRuleValue { group_id: group_id, rule_id: rule.id, value: move val } }
+                        v.on_key(ui.KeyIn.Enter, ui.Mods {}, Msg.RunSearch)
+                    }
+                    v.rect("$key_prefix-d3", ui.Box { w: .Fixed { pt: 1.0 }, h: .Fixed { pt: 16.0 }, style: st_div })
+                    v.row("$key_prefix-unit", ui.Box { w: .Fixed { pt: 64.0 }, h: .Fill, justify: .SpaceBetween, align: .Center, style: st_cell_btn }) { mut v =>
+                        v.on_click(Msg.OpenDropdown { target: .RuleUnit { group_id: group_id, rule_id: rule.id } })
+                        v.text("$key_prefix-utx", u_lbl, st_op_txt)
+                        v.system_symbol("$key_prefix-uch", "chevron.up.chevron.down", 9.0, 9.0, 1u8, .Color { color: p.muted_fg })
+                    }
+                    v.spacer("$key_prefix-usp", .Fill, .Fixed { pt: 1.0 })
+                    // 1-click ghost presets
+                    if rule.field.is_date() {
+                        v.row("$key_prefix-dp", ui.Box { w: .Hug, gap: 3.0, align: .Center, pad: ui.Insets.xy(3.0, 0.0) }) { mut v =>
+                            v.button_styled("$key_prefix-p1", "1d", st_preset, Msg.SetRulePreset { group_id: group_id, rule_id: rule.id, value: "1", unit: "days" })
+                            v.button_styled("$key_prefix-p2", "7d", st_preset, Msg.SetRulePreset { group_id: group_id, rule_id: rule.id, value: "7", unit: "days" })
+                            v.button_styled("$key_prefix-p3", "30d", st_preset, Msg.SetRulePreset { group_id: group_id, rule_id: rule.id, value: "30", unit: "days" })
+                        }
+                    } else {
+                        v.row("$key_prefix-sp", ui.Box { w: .Hug, gap: 3.0, align: .Center, pad: ui.Insets.xy(3.0, 0.0) }) { mut v =>
+                            v.button_styled("$key_prefix-s1", "10M", st_preset, Msg.SetRulePreset { group_id: group_id, rule_id: rule.id, value: "10", unit: "MB" })
+                            v.button_styled("$key_prefix-s2", "100M", st_preset, Msg.SetRulePreset { group_id: group_id, rule_id: rule.id, value: "100", unit: "MB" })
+                            v.button_styled("$key_prefix-s3", "1G", st_preset, Msg.SetRulePreset { group_id: group_id, rule_id: rule.id, value: "1", unit: "GB" })
+                        }
+                    }
+                }
             } else {
-                "KB"
-            }
-            v.row("$key_prefix-uwrap", ui.Box { w: .Fill, gap: 6.0, align: .Center }) { mut v =>
-                v.col("$key_prefix-nbox", ui.Box { w: .Fixed { pt: 72.0 } }) { mut v =>
+                v.row("$key_prefix-vwrap", ui.Box { w: .Fill, h: .Fill, gap: 4.0, align: .Center, pad: ui.Insets.xy(4.0, 0.0) }) { mut v =>
                     v.field(
                         "$key_prefix-val",
                         rule.field.placeholder(),
                         rule.value,
-                        ui.FieldSpec { h: .Fixed { pt: 30.0 }, style: st_field },
+                        ui.FieldSpec { h: .Fixed { pt: 28.0 }, style: st_field_in },
                     ) { move val => Msg.SetRuleValue { group_id: group_id, rule_id: rule.id, value: move val } }
                     v.on_key(ui.KeyIn.Enter, ui.Mods {}, Msg.RunSearch)
+                    if (rule.field is .Extension) && rule.value.trim().is_empty() {
+                        v.row("$key_prefix-ep", ui.Box { w: .Hug, gap: 4.0, align: .Center, pad: ui.Insets.xy(4.0, 0.0) }) { mut v =>
+                            v.button_styled("$key_prefix-e1", "pdf", st_preset, Msg.SetRulePreset { group_id: group_id, rule_id: rule.id, value: "pdf", unit: "" })
+                            v.button_styled("$key_prefix-e2", "md", st_preset, Msg.SetRulePreset { group_id: group_id, rule_id: rule.id, value: "md", unit: "" })
+                            v.button_styled("$key_prefix-e3", "mp4", st_preset, Msg.SetRulePreset { group_id: group_id, rule_id: rule.id, value: "mp4", unit: "" })
+                        }
+                    }
                 }
-                v.button_styled(
-                    "$key_prefix-unit",
-                    "$u_lbl ▾",
-                    st_sel,
-                    Msg.OpenDropdown { target: .RuleUnit { group_id: group_id, rule_id: rule.id } },
-                )
             }
-        } else {
-            v.field(
-                "$key_prefix-val",
-                rule.field.placeholder(),
-                rule.value,
-                ui.FieldSpec { h: .Fixed { pt: 30.0 }, style: st_field },
-            ) { move val => Msg.SetRuleValue { group_id: group_id, rule_id: rule.id, value: move val } }
-            v.on_key(ui.KeyIn.Enter, ui.Mods {}, Msg.RunSearch)
         }
-        v.button_styled(
-            "$key_prefix-rm",
-            "×",
-            st_ghost,
-            Msg.RemoveRule { group_id: group_id, rule_id: rule.id },
-        )
+
+        // Unified HoudahSpot 3-action stepper pill (−  +  ⎇)
+        v.row("$key_prefix-step", ui.Box { w: .Hug, h: .Fixed { pt: 28.0 }, align: .Center, style: st_step_wrap }) { mut v =>
+            v.row("$key_prefix-rm", ui.Box { w: .Fixed { pt: 24.0 }, h: .Fill, justify: .Center, align: .Center, style: st_step_btn }) { mut v =>
+                v.on_click(Msg.RemoveRule { group_id: group_id, rule_id: rule.id })
+                v.system_symbol("$key_prefix-rm-ic", "minus", 10.0, 10.0, 1u8, .Color { color: p.muted_fg })
+            }
+            v.rect("$key_prefix-sd1", ui.Box { w: .Fixed { pt: 1.0 }, h: .Fixed { pt: 14.0 }, style: st_div })
+            v.row("$key_prefix-add", ui.Box { w: .Fixed { pt: 24.0 }, h: .Fill, justify: .Center, align: .Center, style: st_step_btn }) { mut v =>
+                v.on_click(if is_root { Msg.AddRootRule } else { Msg.AddRuleToSubgroup { group_id: group_id } })
+                v.system_symbol("$key_prefix-add-ic", "plus", 10.0, 10.0, 1u8, .Color { color: p.muted_fg })
+            }
+            if is_root {
+                v.rect("$key_prefix-sd2", ui.Box { w: .Fixed { pt: 1.0 }, h: .Fixed { pt: 14.0 }, style: st_div })
+                v.row("$key_prefix-grp", ui.Box { w: .Fixed { pt: 24.0 }, h: .Fill, justify: .Center, align: .Center, style: st_step_btn }) { mut v =>
+                    v.on_click(Msg.AddSubgroup)
+                    v.system_symbol("$key_prefix-grp-ic", "text.justify.left", 10.0, 10.0, 1u8, .Color { color: p.muted_fg })
+                }
+            }
+        }
     }
 }
 
@@ -3761,8 +3908,15 @@ priv fn draw_scopes_and_filter_bar(s: AppState, p: Palette, mut tip: str, mut v:
                 for i in 0..s.search_scopes.len() {
                     let raw = s.search_scopes[i]
                     let lbl = human_folder_label(raw)
-                    v.button_styled("sc-$i", "$lbl ×", st_incl, Msg.RemoveScope { idx: i })
-                    if v.is_hovered(v.last_id()) {
+                    let st_chip_tx = v.style(ui.Style { color: .Some(p.fg), font: font_small_medium() })
+                    let st_chip_x = v.style(ui.Style { color: .Some(p.muted_fg), font: font_small() })
+                    v.row("sc-$i", ui.Box { w: .Hug, gap: 6.0, align: .Center, style: st_incl }) { mut v =>
+                        v.on_click(Msg.RemoveScope { idx: i })
+                        v.system_symbol("sc-dot-$i", "folder.fill", 11.5, 11.0, 1u8, .Color { color: p.tint_blue })
+                        v.text("sc-tx-$i", lbl, st_chip_tx)
+                        v.text("sc-x-$i", "×", st_chip_x)
+                    }
+                    if v.hover_within(v.last_id()) {
                         tip_path = expand_home_display(raw, s.home_dir)
                         tip_excl = false
                     }
@@ -3793,8 +3947,15 @@ priv fn draw_scopes_and_filter_bar(s: AppState, p: Palette, mut tip: str, mut v:
                 for i in 0..s.exclude_paths.len() {
                     let raw = s.exclude_paths[i]
                     let lbl = human_folder_label(raw)
-                    v.button_styled("ex-$i", "$lbl ×", st_excl, Msg.RemoveExclude { idx: i })
-                    if v.is_hovered(v.last_id()) {
+                    let st_chip_tx = v.style(ui.Style { color: .Some(p.fg), font: font_small_medium() })
+                    let st_chip_x = v.style(ui.Style { color: .Some(p.muted_fg), font: font_small() })
+                    v.row("ex-$i", ui.Box { w: .Hug, gap: 6.0, align: .Center, style: st_excl }) { mut v =>
+                        v.on_click(Msg.RemoveExclude { idx: i })
+                        v.system_symbol("ex-dot-$i", "minus.circle.fill", 11.5, 11.0, 1u8, .Color { color: p.tint_red })
+                        v.text("ex-tx-$i", lbl, st_chip_tx)
+                        v.text("ex-x-$i", "×", st_chip_x)
+                    }
+                    if v.hover_within(v.last_id()) {
                         tip_path = expand_home_display(raw, s.home_dir)
                         tip_excl = true
                     }
@@ -4722,23 +4883,37 @@ priv fn draw_results_area(s: AppState, p: Palette, mut tip: str, mut v: ui.View<
 
     if !s.multi_selected.is_empty() {
         let st_batch = v.style(ui.Style {
-            bg: .Some(p.highlight_bg)
-            border: .Some(p.tint_blue)
+            bg: .Some(ui.Color.with_alpha(p.bg, 0.94))
+            border: .Some(p.border)
             border_w: 1.0
-            radius: 8.0
-            pad: ui.Insets.xy(12.0, 6.0)
+            radius: 12.0
+            squircle: true
+            pad: ui.Insets.xy(14.0, 8.0)
+            shadow_blur: 18.0
+            shadow_dy: 6.0
+            shadow_alpha: 0.16
+            frost: 0.84
+            glass: .Surface
+            glass_rim: .Some(glass_rim_overlay())
+            enter_dy: 10.0
             animate: true
             fade_enter: true
             fade_exit: true
+            group_opacity: true
             transition: tr_overlay()
         })
-        let st_bt_txt = v.style(ui.Style { color: .Some(p.highlight_fg), font: font_small_medium() })
-        v.row("batch-wrap", ui.Box { w: .Fill, pad: ui.Insets.xy(16.0, 6.0) }) { mut v =>
+        let st_bt_dot = v.style(ui.Style { bg: .Some(p.tint_blue), radius: 999.0 })
+        let st_bt_txt = v.style(ui.Style { color: .Some(p.fg), font: font_small_medium() })
+        v.row("batch-wrap", ui.Box { w: .Fill, pad: ui.Insets.xy(16.0, 8.0) }) { mut v =>
             v.row("batch-bar", ui.Box { w: .Fill, justify: .SpaceBetween, align: .Center, style: st_batch }) { mut v =>
-                v.text("batch-cnt", "${s.multi_selected.len()} selected", st_bt_txt)
+                v.row("batch-l", ui.Box { w: .Hug, gap: 8.0, align: .Center }) { mut v =>
+                    v.rect("batch-dot", ui.Box { w: .Fixed { pt: 7.0 }, h: .Fixed { pt: 7.0 }, style: st_bt_dot })
+                    v.text("batch-cnt", "${s.multi_selected.len()} selected", st_bt_txt)
+                }
                 v.row("batch-acts", ui.Box { w: .Hug, gap: 6.0, align: .Center }) { mut v =>
                     draw_icon_btn("b-cp", "link", p.fg, "Copy paths", st_menu_btn, st_menu_txt, Msg.BatchCopyPaths, mut v)
-                    draw_icon_btn("b-tr", "trash", p.badge_excl_fg, "Trash", st_menu_del, st_menu_del_txt, Msg.BatchTrash, mut v)
+                    draw_icon_btn("b-rv", "folder", p.fg, "Reveal", st_menu_btn, st_menu_txt, Msg.RevealSelectedFile, mut v)
+                    draw_icon_btn("b-tr", "trash", p.tint_red, "Trash", st_menu_del, st_menu_del_txt, Msg.BatchTrash, mut v)
                     v.button_styled("b-clr", "Clear", st_menu_btn, Msg.ClearMultiSelect)
                 }
             }
