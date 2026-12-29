@@ -1,7 +1,7 @@
 # Torpedo Search v1 build plan
 
 Date: 28 December 2026
-Target: `/Users/charliemadison/Sites/torpedo-search` (Blood 0.0.25, native macOS arm64 Metal GUI via `pkg/ui` + `pkg/ui/app`)
+Target: `torpedo-search` (Blood 0.0.25, native macOS arm64 Metal GUI via `pkg/ui` + `pkg/ui/app`)
 Design system: `charlie-neutral-design` (shadcn neutral light and dark tokens, Attio layout, Uber contrast), `product-ui-craft`, and `zero-narrative-ui`
 
 ## Architecture overview

@@ -80,7 +80,7 @@ priv fn render_screenshot(mode: str, out_path: str) -> u8 needs { MdBridge, std.
         let _ = reduce_pure(mut st, move Msg.AddRuleToSubgroup { group_id: sub_id })
         let sub_r2 = st.root_group.subgroups[0].rules[1].id
         st.root_group.subgroups[0].rules[1] = CriterionRule { id: sub_r2, field: .Extension, op: .Is, value: "md" }
-        st.search_scopes = ["~/Sites/torpedo-search", "~/Sites/houdahspot-re"]
+        st.search_scopes = ["~"]
         recompute_query_preview(mut st)
     } else if mode == "video" {
         st.active_title = "Videos"
@@ -116,7 +116,7 @@ priv fn render_screenshot(mode: str, out_path: str) -> u8 needs { MdBridge, std.
         st.show_ai_bar = true
         st.ai_prompt = "PDFs about offers modified in the last 30 days"
     } else {
-        st.search_scopes = ["~/Sites/torpedo-search"]
+        st.search_scopes = ["~"]
     }
 
     let (items, _, _) = run_spotlight_sync_for_cli(
