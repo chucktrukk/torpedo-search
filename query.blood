@@ -9,17 +9,21 @@ priv fn compile_single_attr(attr: str, field: CriterionField, op: RelOp, raw_val
     if val.is_empty() { return "" }
 
     if field is .Kind {
-        let lower_v = ascii_lower(val)
-        let uti = escape_md_string(kind_to_uti(val))
-        if lower_v == "pdf" {
-            return match op {
-                .IsNot => "($attr != \"$uti\" && kMDItemFSName != \"*.pdf\"c)"
-                _ => "($attr == \"$uti\" || kMDItemFSName == \"*.pdf\"c)"
+        let lv = ascii_lower(val)
+        let clause = match lv {
+            "pdf" => "($attr == \"com.adobe.pdf\" || kMDItemFSName == \"*.pdf\"c)"
+            "archive" => "($attr == \"public.archive\" && $attr != \"public.content\")"
+            "document" => "($attr == \"public.content\" || $attr == \"com.microsoft.word.doc\" || $attr == \"com.microsoft.excel.xls\")"
+            "spreadsheet" => "($attr == \"public.spreadsheet\" || $attr == \"com.apple.iwork.numbers.numbers\" || $attr == \"com.apple.iwork.numbers.sffnumbers\" || $attr == \"com.microsoft.excel.xls\" || $attr == \"org.openxmlformats.spreadsheetml.sheet\")"
+            "folder" => "($attr == \"public.folder\" || $attr == \"public.volume\" || $attr == \"com.apple.mount-point\")"
+            _ => {
+                let uti = escape_md_string(kind_to_uti(val))
+                "$attr == \"$uti\""
             }
         }
         return match op {
-            .IsNot => "$attr != \"$uti\""
-            _ => "$attr == \"$uti\""
+            .IsNot => "(!($clause))"
+            _ => clause
         }
     }
 
