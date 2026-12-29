@@ -129,11 +129,17 @@ static void snapshot_query_results(MDQueryRef q, uint64_t gen, int is_done) {
 
     if (out) {
         for (CFIndex i = 0; i < count; i++) {
-            // Zero-IPC RAM reads from bulk-prefetched valueListAttrs (~50x faster than MDItemCopyAttribute)
-            CFStringRef path_cf = (CFStringRef)MDQueryGetAttributeValueOfResultAtIndex(q, kMDItemPath, i);
-            if (!path_cf || CFGetTypeID(path_cf) != CFStringGetTypeID()) continue;
+            MDItemRef item = (MDItemRef)MDQueryGetResultAtIndex(q, i);
+            if (!item) continue;
+            // kMDItemPath is a synthesized attribute (not in mds valueListAttrs), so read it from MDItemRef.
+            CFStringRef path_cf = (CFStringRef)MDItemCopyAttribute(item, kMDItemPath);
+            if (!path_cf || CFGetTypeID(path_cf) != CFStringGetTypeID()) {
+                if (path_cf) CFRelease(path_cf);
+                continue;
+            }
             char path_buf[2048];
             Boolean ok = CFStringGetCString(path_cf, path_buf, sizeof(path_buf), kCFStringEncodingUTF8);
+            CFRelease(path_cf);
             if (!ok || path_buf[0] == '\0') continue;
 
             char kind_buf[128];
@@ -182,8 +188,9 @@ static void snapshot_query_results(MDQueryRef q, uint64_t gen, int is_done) {
             wf_b[0] = codecs_b[0] = abr_b[0] = vbr_b[0] = cspace_b[0] = cam_b[0] = kw_b[0] = cmt_b[0] = '\0';
 
             uint64_t emask = g_hub.extra_mask;
-            MDItemRef item = (emask != 0) ? (MDItemRef)MDQueryGetResultAtIndex(q, i) : NULL;
-            if (item && (emask & (1ULL << 0))) mditem_copy_str(item, kMDItemAuthors, authors_b, sizeof(authors_b));
+            if (emask != 0 && item) {
+                if (emask & (1ULL << 0)) mditem_copy_str(item, kMDItemAuthors, authors_b, sizeof(authors_b));
+            }
             if (item && (emask & (1ULL << 1))) {
                 CFNumberRef pw_cf = (CFNumberRef)MDItemCopyAttribute(item, kMDItemPixelWidth);
                 CFNumberRef ph_cf = (CFNumberRef)MDItemCopyAttribute(item, kMDItemPixelHeight);
@@ -341,9 +348,8 @@ uint64_t ts_mdquery_start(const uint8_t *query_ptr, size_t query_len, const uint
         }
 
         // Bulk-prefetch core table columns in one mds batch via valueListAttrs
-        // (zero per-file MDItemCopyAttribute IPC round-trips, ~50x faster).
+        // (kMDItemPath is fetched per-item from MDItemRef; the 6 metadata attrs come from RAM).
         const void *val_attrs[] = {
-            kMDItemPath,
             kMDItemKind,
             kMDItemFSSize,
             kMDItemFSContentChangeDate,
@@ -351,7 +357,7 @@ uint64_t ts_mdquery_start(const uint8_t *query_ptr, size_t query_len, const uint
             kMDItemLastUsedDate,
             CFSTR("kMDItemUserTags"),
         };
-        CFArrayRef prefetch_attrs = CFArrayCreate(kCFAllocatorDefault, val_attrs, 7, &kCFTypeArrayCallBacks);
+        CFArrayRef prefetch_attrs = CFArrayCreate(kCFAllocatorDefault, val_attrs, 6, &kCFTypeArrayCallBacks);
         MDQueryRef q = MDQueryCreate(kCFAllocatorDefault, qs, prefetch_attrs, NULL);
         if (prefetch_attrs) CFRelease(prefetch_attrs);
         CFRelease(qs);
@@ -774,10 +780,9 @@ static PickerHub g_pick = {
     .queue = NULL,
 };
 
+static id objc_str(const char *s);
+
 uint64_t ts_pick_folder_start(const uint8_t *prompt_ptr, size_t prompt_len) {
-    if (!g_pick.queue) {
-        g_pick.queue = dispatch_queue_create("com.torpedo.picker", DISPATCH_QUEUE_SERIAL);
-    }
     char *prompt = (char *)malloc(prompt_len + 1);
     if (!prompt) return 0;
     memcpy(prompt, prompt_ptr, prompt_len);
@@ -789,37 +794,62 @@ uint64_t ts_pick_folder_start(const uint8_t *prompt_ptr, size_t prompt_len) {
     g_pick.path[0] = '\0';
     pthread_mutex_unlock(&g_pick.mu);
 
-    dispatch_async(g_pick.queue, ^{
-        char cmd[1024];
-        snprintf(cmd, sizeof(cmd),
-            "/usr/bin/osascript -e 'POSIX path of (choose folder with prompt \"%s\")' 2>/dev/null",
-            prompt);
+    // Run native NSOpenPanel on main thread so Escape, Cmd+., and Cmd+Shift+G work natively.
+    dispatch_async(dispatch_get_main_queue(), ^{
+        Class panel_cls = objc_getClass("NSOpenPanel");
+        Class nsapp_cls = objc_getClass("NSApplication");
+        id panel = panel_cls ? ((id (*)(id, SEL))objc_msgSend)((id)panel_cls, sel_registerName("openPanel")) : NULL;
+        id app = nsapp_cls ? ((id (*)(id, SEL))objc_msgSend)((id)nsapp_cls, sel_registerName("sharedApplication")) : NULL;
+        if (!panel) {
+            free(prompt);
+            pthread_mutex_lock(&g_pick.mu);
+            if (g_pick.gen == gen) { g_pick.done = 1; }
+            pthread_mutex_unlock(&g_pick.mu);
+            return;
+        }
+        ((void (*)(id, SEL, BOOL))objc_msgSend)(panel, sel_registerName("setCanChooseFiles:"), NO);
+        ((void (*)(id, SEL, BOOL))objc_msgSend)(panel, sel_registerName("setCanChooseDirectories:"), YES);
+        ((void (*)(id, SEL, BOOL))objc_msgSend)(panel, sel_registerName("setAllowsMultipleSelection:"), NO);
+        ((void (*)(id, SEL, BOOL))objc_msgSend)(panel, sel_registerName("setCanCreateDirectories:"), YES);
+        ((void (*)(id, SEL, id))objc_msgSend)(panel, sel_registerName("setMessage:"), objc_str(prompt));
+        ((void (*)(id, SEL, id))objc_msgSend)(panel, sel_registerName("setPrompt:"), objc_str("Choose"));
         free(prompt);
 
-        FILE *fp = popen(cmd, "r");
-        char buf[2048];
-        buf[0] = '\0';
-        if (fp) {
-            if (fgets(buf, sizeof(buf), fp) != NULL) {
-                size_t l = strlen(buf);
-                while (l > 0 && (buf[l - 1] == '\n' || buf[l - 1] == '\r')) {
-                    buf[--l] = '\0';
-                }
-                // Strip trailing slash except root "/"
-                if (l > 1 && buf[l - 1] == '/') {
-                    buf[--l] = '\0';
-                }
-            }
-            pclose(fp);
+        if (app) {
+            ((void (*)(id, SEL, BOOL))objc_msgSend)(app, sel_registerName("activateIgnoringOtherApps:"), YES);
         }
 
-        pthread_mutex_lock(&g_pick.mu);
-        if (g_pick.gen == gen) {
-            strncpy(g_pick.path, buf, sizeof(g_pick.path) - 1);
-            g_pick.path[sizeof(g_pick.path) - 1] = '\0';
-            g_pick.done = 1;
+        void (^handler)(long) = ^(long resp) {
+            char buf[2048];
+            buf[0] = '\0';
+            if (resp == 1) { // NSModalResponseOK
+                id url = ((id (*)(id, SEL))objc_msgSend)(panel, sel_registerName("URL"));
+                id path_s = url ? ((id (*)(id, SEL))objc_msgSend)(url, sel_registerName("path")) : NULL;
+                const char *utf8 = path_s ? ((const char *(*)(id, SEL))objc_msgSend)(path_s, sel_registerName("UTF8String")) : NULL;
+                if (utf8) {
+                    strncpy(buf, utf8, sizeof(buf) - 1);
+                    buf[sizeof(buf) - 1] = '\0';
+                    size_t l = strlen(buf);
+                    if (l > 1 && buf[l - 1] == '/') buf[--l] = '\0';
+                }
+            }
+            pthread_mutex_lock(&g_pick.mu);
+            if (g_pick.gen == gen) {
+                strncpy(g_pick.path, buf, sizeof(g_pick.path) - 1);
+                g_pick.path[sizeof(g_pick.path) - 1] = '\0';
+                g_pick.done = 1;
+            }
+            pthread_mutex_unlock(&g_pick.mu);
+        };
+
+        id key_win = app ? ((id (*)(id, SEL))objc_msgSend)(app, sel_registerName("keyWindow")) : NULL;
+        if (key_win) {
+            ((void (*)(id, SEL, id, void (^)(long)))objc_msgSend)(
+                panel, sel_registerName("beginSheetModalForWindow:completionHandler:"), key_win, handler);
+        } else {
+            ((void (*)(id, SEL, void (^)(long)))objc_msgSend)(
+                panel, sel_registerName("beginWithCompletionHandler:"), handler);
         }
-        pthread_mutex_unlock(&g_pick.mu);
     });
 
     return gen;
@@ -1768,6 +1798,43 @@ uint64_t ts_menu_install(void) {
     add_menu_item(file_m, target, "Save As Template...", "s", MOD_CMD | MOD_CTRL, 105);
     add_menu_item(file_m, target, "Reset Search", "N", MOD_CMD | MOD_SHIFT, 106);
     insert_top_menu(main_menu, file_m, "File", 1);
+
+    // Ensure standard Edit menu exists so Cmd+A/C/X/V/Z work natively in all text fields.
+    int has_edit = 0;
+    unsigned long ec_cnt = ((unsigned long (*)(id, SEL))objc_msgSend)(main_menu, sel_registerName("numberOfItems"));
+    for (unsigned long ei = 0; ei < ec_cnt; ei++) {
+        id it = ((id (*)(id, SEL, long))objc_msgSend)(main_menu, sel_registerName("itemAtIndex:"), (long)ei);
+        id sub = it ? ((id (*)(id, SEL))objc_msgSend)(it, sel_registerName("submenu")) : NULL;
+        id title_s = sub ? ((id (*)(id, SEL))objc_msgSend)(sub, sel_registerName("title")) : NULL;
+        const char *utf8 = title_s ? ((const char *(*)(id, SEL))objc_msgSend)(title_s, sel_registerName("UTF8String")) : NULL;
+        if (utf8 && strcmp(utf8, "Edit") == 0) { has_edit = 1; break; }
+    }
+    if (!has_edit) {
+        id edit_m = make_submenu("Edit");
+        Class mi_cls = objc_getClass("NSMenuItem");
+        struct { const char *title; const char *sel; const char *key; unsigned long mods; } edit_items[] = {
+            {"Undo", "undo:", "z", MOD_CMD},
+            {"Redo", "redo:", "Z", MOD_CMD | MOD_SHIFT},
+            {"Cut", "cut:", "x", MOD_CMD},
+            {"Copy", "copy:", "c", MOD_CMD},
+            {"Paste", "paste:", "v", MOD_CMD},
+            {"Select All", "selectAll:", "a", MOD_CMD},
+        };
+        for (int k = 0; k < 6; k++) {
+            if (k == 2) add_menu_sep(edit_m);
+            id alloc_mi = ((id (*)(id, SEL))objc_msgSend)((id)mi_cls, sel_registerName("alloc"));
+            id mi = ((id (*)(id, SEL, id, SEL, id))objc_msgSend)(
+                alloc_mi,
+                sel_registerName("initWithTitle:action:keyEquivalent:"),
+                objc_str(edit_items[k].title),
+                sel_registerName(edit_items[k].sel),
+                objc_str(edit_items[k].key)
+            );
+            ((void (*)(id, SEL, unsigned long))objc_msgSend)(mi, sel_registerName("setKeyEquivalentModifierMask:"), edit_items[k].mods);
+            ((void (*)(id, SEL, id))objc_msgSend)(edit_m, sel_registerName("addItem:"), mi);
+        }
+        insert_top_menu(main_menu, edit_m, "Edit", 2);
+    }
 
     // Search menu (index 3, right after Edit)
     id search_m = make_submenu("Search");

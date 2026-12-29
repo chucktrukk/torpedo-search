@@ -1120,7 +1120,7 @@ pub fn reduce_pure(mut s: AppState, move msg: Msg) -> u8 {
                 }
             }
             recompute_query_preview(mut s)
-            0u8
+            1u8
         }
         .RemoveRule { group_id, rule_id } => {
             if group_id == s.root_group.id {
