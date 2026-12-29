@@ -1221,7 +1221,7 @@ uint64_t ts_ai_start(const uint8_t *prompt_ptr, size_t prompt_len) {
         char *buf = (char *)malloc(cap);
         size_t len = 0;
         if (fp && buf) {
-            char chunk[2048];
+            char chunk[1024];
             while (fgets(chunk, sizeof(chunk), fp) != NULL) {
                 size_t clen = strlen(chunk);
                 if (len + clen + 1 >= cap) {
@@ -1233,6 +1233,20 @@ uint64_t ts_ai_start(const uint8_t *prompt_ptr, size_t prompt_len) {
                 }
                 memcpy(buf + len, chunk, clen);
                 len += clen;
+                buf[len] = '\0';
+
+                // Publish live partial stream snapshot so UI can show streaming progress
+                pthread_mutex_lock(&g_ai.mu);
+                if (g_ai.gen == gen) {
+                    char *snap = (char *)malloc(len + 1);
+                    if (snap) {
+                        memcpy(snap, buf, len + 1);
+                        free(g_ai.output);
+                        g_ai.output = snap;
+                        g_ai.output_len = len;
+                    }
+                }
+                pthread_mutex_unlock(&g_ai.mu);
             }
             buf[len] = '\0';
         }
@@ -1263,7 +1277,7 @@ uint64_t ts_ai_poll(uint64_t gen, uint8_t *out_buf, size_t out_cap, uint8_t *don
         return 0;
     }
     if (done_len >= 1) done_out[0] = (uint8_t)g_ai.done;
-    if (g_ai.done && g_ai.output && g_ai.output_len > 0 && out_buf && out_cap > 0) {
+    if (g_ai.output && g_ai.output_len > 0 && out_buf && out_cap > 0) {
         copied = g_ai.output_len < out_cap ? g_ai.output_len : out_cap;
         memcpy(out_buf, g_ai.output, copied);
     }

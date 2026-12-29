@@ -249,12 +249,12 @@ pub struct SearchTemplate {
 @derive(Eq, Show, std.Json)
 pub struct WorkspacePrefs {
     pub dark: bool = false
-    pub filters_on_left: bool = false
+    pub filters_on_left: bool = true
     pub show_preview_pane: bool = true
     pub grid_view: bool = false
-    pub sidebar_w: f32 = 228.0
-    pub left_filters_w: f32 = 340.0
-    pub preview_w: f32 = 380.0
+    pub sidebar_w: f32 = 200.0
+    pub left_filters_w: f32 = 368.0
+    pub preview_w: f32 = 360.0
     pub columns: Vec<TableColumn> = default_table_columns()
     pub menu_columns: Vec<ColumnKind> = default_menu_columns()
     pub sort_col: ColumnKind = .Name
