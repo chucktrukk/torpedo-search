@@ -1,0 +1,30 @@
+---
+// ContentJams.com sponsorship. Wording is approved by Charlie; keep it exact.
+interface Props {
+  id: string;
+  class?: string;
+}
+
+const { id, class: className } = Astro.props;
+const href = "https://contentjams.com/";
+---
+
+<aside class:list={["sponsor", className]} aria-labelledby={id}>
+  <div class="sponsor-tape" aria-hidden="true"></div>
+  <p class="sponsor-label" id={id}>
+    <span class="sponsor-kicker">Sponsored by</span>
+    <a class="sponsor-brand" href={href} rel="sponsored">ContentJams.com</a>
+  </p>
+  <p class="sponsor-body">
+    If you want to grow your business and are okay with video, you need to come to ContentJams.com.
+  </p>
+  <p class="sponsor-offer">
+    Create content that creates clients in <span>1 hour a week.</span>
+  </p>
+  <a class="sponsor-cta" href={href} rel="sponsored">
+    Visit ContentJams.com
+    <svg aria-hidden="true" viewBox="0 0 16 16" width="16" height="16">
+      <path d="M3 8h9M8.5 4.5 12 8l-3.5 3.5" fill="none" stroke="currentColor" stroke-width="2" />
+    </svg>
+  </a>
+</aside>

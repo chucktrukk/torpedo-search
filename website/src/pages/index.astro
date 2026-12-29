@@ -1,0 +1,241 @@
+---
+import "@fontsource-variable/inter";
+import "@fontsource-variable/martian-mono";
+import "../styles/global.css";
+import Sponsor from "../components/Sponsor.astro";
+
+const repoUrl = "https://github.com/chucktrukk/torpedo-search";
+const releaseUrl = "https://github.com/chucktrukk/torpedo-search/releases/latest";
+const base = import.meta.env.BASE_URL.replace(/\/$/, "");
+const iconSrc = `${base}/icon.png`;
+
+const aiPrompt = `Use Torpedo Search to find and inspect files on this Mac.
+
+Check \`torpedo-search --help --json\`. If \`torpedo-search\` is missing from PATH,
+try "/Applications/Torpedo Search.app/Contents/MacOS/Torpedo Search".
+Run \`torpedo-search search "<QUERY>" --json\` with \`--scope\`, \`--exclude\`,
+\`--sort\` and \`--limit\` as needed. Use \`torpedo-search template list --json\`
+and \`torpedo-search tags list --json\` to reuse saved searches.
+Use \`torpedo-search preview "<PATH>" --terms "..." --json\` or
+\`torpedo-search read "<PATH>" --json\` to inspect matched documents without
+opening desktop apps.
+
+Find: [describe the files you want]`;
+---
+
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Torpedo Search — Fast native macOS Spotlight search app and CLI</title>
+    <meta
+      name="description"
+      content="Free native macOS Spotlight search app and JSON-first CLI written in Blood. Visual AND/OR criteria builder, live inline previews, saved templates and Universal Binary DMG."
+    />
+    <link rel="icon" type="image/png" href={iconSrc} />
+  </head>
+  <body>
+    <main class="page">
+      <header class="topbar">
+        <a class="brand" href={base || "/"}>
+          <img src={iconSrc} alt="" width="36" height="36" />
+          <span>Torpedo Search</span>
+        </a>
+        <nav class="nav-links" aria-label="Primary">
+          <a href="#cli">CLI</a>
+          <a href="#features">Features</a>
+          <a href="#ai">AI agents</a>
+          <a href={repoUrl}>GitHub</a>
+        </nav>
+      </header>
+
+      <section class="hero">
+        <div>
+          <p class="eyebrow">Free MIT app &amp; CLI for macOS</p>
+          <h1>Find any file on your Mac in <span class="marker-accent">30 milliseconds</span>.</h1>
+          <p class="lead">
+            Torpedo Search puts a fast visual AND/OR criteria builder, live inline previews and a JSON-first CLI on top of macOS Spotlight. Built in Blood with zero third-party runtime dependencies.
+          </p>
+          <div class="hero-actions">
+            <a class="btn btn-primary" href={releaseUrl}>
+              Download Universal DMG
+              <svg aria-hidden="true" viewBox="0 0 16 16" width="16" height="16">
+                <path d="M8 2.5v8m0 0-3-3m3 3 3-3M3 13.5h10" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />
+              </svg>
+            </a>
+            <a class="btn btn-secondary" href={repoUrl}>View source on GitHub</a>
+          </div>
+          <p class="meta-note">
+            Universal Binary for Apple Silicon and Intel Macs. Requires macOS 14 or later. MIT licensed.
+          </p>
+        </div>
+
+        <div class="hero-icon-card">
+          <img
+            class="hero-icon"
+            src={iconSrc}
+            alt="Torpedo Search app icon: black torpedo-spyglass on warm yellow"
+            width="210"
+            height="210"
+          />
+          <p class="hero-icon-caption">Native Metal GUI + CLI</p>
+        </div>
+      </section>
+
+      <Sponsor id="sponsor-top" />
+
+      <section class="section" id="cli">
+        <p class="section-kicker">Same engine in your terminal</p>
+        <h2>Search, filter and read documents as JSON</h2>
+        <p class="section-intro">
+          Every search, saved template, Finder tag class and document reader works in the desktop window and from the command line. Agents never need to open a viewer to inspect a PDF, Word file or Markdown note.
+        </p>
+
+        <div class="terminal" role="region" aria-label="CLI example">
+          <div class="terminal-bar">
+            <div class="terminal-dots" aria-hidden="true">
+              <span></span><span></span><span></span>
+            </div>
+            <span class="terminal-title">torpedo-search — zsh</span>
+          </div>
+          <pre class="terminal-body"><span class="t-prompt">$</span> torpedo-search search "kind:pdf modified:30d" <span class="t-flag">--exclude</span> ~/Library <span class="t-flag">--limit</span> 20 <span class="t-flag">--json</span>
+&#123;
+  <span class="t-key">"query"</span>: <span class="t-val">"((kMDItemContentTypeTree == \"com.adobe.pdf\" || kMDItemFSName == \"*.pdf\"cdw) &amp;&amp; kMDItemContentModificationDate &gt;= $time.today(-30))"</span>,
+  <span class="t-key">"count"</span>: <span class="t-num">12</span>,
+  <span class="t-key">"elapsed_ms"</span>: <span class="t-num">34</span>,
+  <span class="t-key">"results"</span>: [
+    &#123; <span class="t-key">"name"</span>: <span class="t-val">"proposal.pdf"</span>, <span class="t-key">"kind"</span>: <span class="t-val">"PDF"</span>, <span class="t-key">"size_bytes"</span>: <span class="t-num">482190</span>, <span class="t-key">"path"</span>: <span class="t-val">"/Users/alex/Documents/proposal.pdf"</span> &#125;
+  ]
+&#125;
+
+<span class="t-prompt">$</span> torpedo-search read "/Users/alex/Documents/proposal.pdf" <span class="t-flag">--json</span></pre>
+        </div>
+      </section>
+
+      <section class="section" id="features">
+        <p class="section-kicker">Built for real daily search</p>
+        <h2>Everything you reach for in a power search tool</h2>
+
+        <div class="grid-3">
+          <article class="card">
+            <span class="card-tag tag-lime">Criteria builder</span>
+            <h3>Readable AND, OR and NOT rules</h3>
+            <p>
+              Type shorthand like <code>kind:pdf modified:7d</code> or stack structured rule groups with 18 content kinds, date units from minutes to years and size units from KB to GB.
+            </p>
+          </article>
+
+          <article class="card">
+            <span class="card-tag tag-cyan">Live previews</span>
+            <h3>Preview files without opening apps</h3>
+            <p>
+              Flip through PDF pages, play videos and audio natively at 60fps, inspect images and read highlighted text matches right in the sidebar.
+            </p>
+          </article>
+
+          <article class="card">
+            <span class="card-tag tag-pink">Precision scope</span>
+            <h3>Exclusions that respect inner folders</h3>
+            <p>
+              Exclude <code>~/Library</code> or <code>node_modules</code> while still searching a specific folder inside them. Drag folders straight onto the include or exclude bar.
+            </p>
+          </article>
+
+          <article class="card">
+            <span class="card-tag tag-yellow">Tabs &amp; windows</span>
+            <h3>Work across parallel searches</h3>
+            <p>
+              Open top tabs with Cmd+T, cascade new windows with Cmd+N, drag columns to reorder them and pick from 24 Spotlight metadata attributes.
+            </p>
+          </article>
+
+          <article class="card">
+            <span class="card-tag tag-lime">Templates &amp; tags</span>
+            <h3>Save once, run anywhere</h3>
+            <p>
+              Pin your default startup search, save reusable templates and group Finder tags into tag classes shared between the GUI and CLI.
+            </p>
+          </article>
+
+          <article class="card">
+            <span class="card-tag tag-cyan">Zero bloat</span>
+            <h3>Native Metal app in Blood</h3>
+            <p>
+              Bulk-prefetches Spotlight attributes in RAM so queries finish in tens of milliseconds. Links only Apple system frameworks with no Electron or runtime bundle.
+            </p>
+          </article>
+        </div>
+      </section>
+
+      <section class="section">
+        <p class="section-kicker">Three steps</p>
+        <h2>Up and running in one minute</h2>
+        <ol class="steps">
+          <li>
+            <span class="step-num">1</span>
+            <h3>Download the DMG</h3>
+            <p>
+              Open the Universal Binary disk image and drag <strong>Torpedo Search</strong> into Applications. No Blood toolchain needed.
+            </p>
+          </li>
+          <li>
+            <span class="step-num">2</span>
+            <h3>Search or save templates</h3>
+            <p>
+              Build visual criteria, set your startup default and preview PDFs, videos, images and code inline.
+            </p>
+          </li>
+          <li>
+            <span class="step-num">3</span>
+            <h3>Hand the CLI to your AI</h3>
+            <p>
+              Link the binary into your PATH or install the bundled skill so agents search and read files as JSON.
+            </p>
+          </li>
+        </ol>
+      </section>
+
+      <section class="section" id="ai">
+        <p class="section-kicker">Ready for agents</p>
+        <h2>Copy this prompt into your AI</h2>
+        <p class="section-intro">
+          Works with Claude Code, Codex, OpenCode or any agent that can run terminal commands on your Mac. You can also install the reusable skill from <code>skills/torpedo-search/SKILL.md</code>.
+        </p>
+
+        <div class="prompt-box">
+          <div class="prompt-head">
+            <span>Agent prompt</span>
+            <button class="copy-btn" type="button" id="copy-prompt">Copy prompt</button>
+          </div>
+          <pre class="prompt-code" id="ai-prompt">{aiPrompt}</pre>
+        </div>
+      </section>
+
+      <Sponsor id="sponsor-bottom" />
+
+      <footer class="footer">
+        <span>Torpedo Search · MIT License</span>
+        <span>
+          <a href={repoUrl}>GitHub</a> · <a href={releaseUrl}>Releases</a> · <a href="https://contentjams.com/">ContentJams.com</a>
+        </span>
+      </footer>
+    </main>
+
+    <script>
+      const btn = document.getElementById("copy-prompt");
+      const text = document.getElementById("ai-prompt")?.textContent ?? "";
+      btn?.addEventListener("click", async () => {
+        try {
+          await navigator.clipboard.writeText(text);
+          btn.textContent = "Copied";
+          setTimeout(() => {
+            btn.textContent = "Copy prompt";
+          }, 1800);
+        } catch {
+          btn.textContent = "Select & copy";
+        }
+      });
+    </script>
+  </body>
+</html>

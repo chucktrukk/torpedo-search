@@ -31,11 +31,19 @@ The command returns one JSON object with the compiled Spotlight query, elapsed t
 
 ## What you need
 
-Torpedo Search requires an Apple Silicon Mac with macOS 14 or later and macOS Spotlight indexing enabled. Building from source requires the Blood 0.0.25 toolchain and Xcode command-line tools. The optional natural-language AI search command requires the OpenCode CLI.
+Torpedo Search runs on Apple Silicon and Intel Macs (Universal Binary) with macOS 14 or later and macOS Spotlight indexing enabled. End users running the prebuilt `.dmg` do not need Blood installed. Building from source requires the Blood 0.0.25 toolchain and Xcode command-line tools. The optional natural-language AI search command requires the OpenCode CLI.
 
-## Install and build from source
+## Install from the DMG
 
-There is no published binary download yet, so build the app from source:
+1. Download `Torpedo-Search-0.1.0-universal.dmg` from [GitHub Releases](https://github.com/chucktrukk/torpedo-search/releases/latest).
+2. Open the disk image and drag **Torpedo Search** onto **Applications**.
+3. Open **Torpedo Search** from Applications.
+
+The app uses a local ad hoc signature without an Apple Developer ID signature or notarization. macOS may block the first launch. If you trust the build, follow [Apple's instructions for opening an app from an unidentified developer](https://support.apple.com/102445).
+
+## Build from source
+
+To build the app and Universal Binary `.dmg` yourself:
 
 1. Install the Xcode command-line tools if you do not have them:
 
@@ -237,7 +245,8 @@ local customizations. Tell me where it is installed and how to invoke it.
 | searches return 0 files across your home folder | check that Spotlight indexing is enabled for that volume with `mdutil -s /` |
 | `torpedo-search` is not found in the terminal | symlink `/Applications/Torpedo Search.app/Contents/MacOS/Torpedo Search` into `~/.local/bin/torpedo-search` or `/usr/local/bin/torpedo-search` |
 | `torpedo-search ai` fails to start | install the OpenCode CLI and verify `/opt/homebrew/bin/opencode` is available |
-| Intel Macs or Linux | outside the current scope; Torpedo Search targets Apple Silicon Macs on macOS 14 or later |
+| Intel Macs | supported via the Universal Binary `.dmg` (`arm64` + `x86_64`) on macOS 14 or later |
+| Linux or Windows | outside the current scope; Torpedo Search uses macOS CoreServices Spotlight APIs |
 
 ## License
 
