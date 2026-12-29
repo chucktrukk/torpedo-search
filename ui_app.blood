@@ -75,6 +75,8 @@ pub enum Msg {
     CycleRuleOp { group_id: u64, rule_id: u64 }
     SetRuleValue { group_id: u64, rule_id: u64, value: str }
     SetRulePreset { group_id: u64, rule_id: u64, value: str, unit: str }
+    RunFsFallback
+    DragResultOut { idx: u64 }
     RemoveRule { group_id: u64, rule_id: u64 }
     // Scopes, exclusions, post-query filter
     PickScopeFolder
@@ -211,6 +213,8 @@ pub struct AppState {
     pub tc_edit_name: str = ""
     pub tc_edit_tags: str = ""
     pub home_dir: str = ""
+    pub drag_result_idx: u64 = 0u64
+    pub used_fs_fallback: bool = false
     pub active_title: str = "Recent Files"
     pub next_id: u64 = 100u64
 
@@ -1146,6 +1150,14 @@ pub fn reduce_pure(mut s: AppState, move msg: Msg) -> u8 {
             recompute_query_preview(mut s)
             1u8
         }
+        .RunFsFallback => {
+            s.used_fs_fallback = true
+            18u8
+        }
+        .DragResultOut { idx } => {
+            s.drag_result_idx = idx
+            19u8
+        }
         .RemoveRule { group_id, rule_id } => {
             if group_id == s.root_group.id {
                 s.root_group.rules = remove_rule_from_vec(s.root_group.rules, rule_id)
@@ -1936,6 +1948,7 @@ pub fn handle_event(mut s: AppState, move msg: Msg, mut cmds: ui.Cmds<Msg>, mut 
         .PickRuleOp { .. } => true
         .PickRuleValue { .. } => true
         .SetRulePreset { .. } => true
+        .RunFsFallback => true
         .PickRuleUnit { .. } => true
         .ToggleColumn { .. } => true
         .ToggleMenuColumn { .. } => true
@@ -1960,8 +1973,9 @@ pub fn handle_event(mut s: AppState, move msg: Msg, mut cmds: ui.Cmds<Msg>, mut 
         s.thumb_w = 0.0
         s.thumb_h = 0.0
         s.row_menu_idx = .None
+        s.used_fs_fallback = false
         let effective_q = if s.compiled_query.is_empty() {
-            "kMDItemFSName == \"*\""
+            "kMDItemFSName == \"*\"c"
         } else {
             s.compiled_query.clone()
         }
@@ -1970,6 +1984,39 @@ pub fn handle_event(mut s: AppState, move msg: Msg, mut cmds: ui.Cmds<Msg>, mut 
         sync_extra_columns_mask(s.columns)
         s.search_gen = start_spotlight_async(effective_q, s.search_scopes, s.home_dir, 400u64)
         cmds.after(std.time.millis(25i64), Msg.PollSearch)
+    } else if effect == 18u8 {
+        // Zero-dead-end native C filesystem scan fallback for unindexed folders (e.g. Dropbox mid-reindex)
+        let needle = ""
+        let ext = ""
+        for r in s.root_group.rules {
+            if !r.enabled { continue }
+            let val = r.value.trim()
+            if val.is_empty() { continue }
+            if (r.field is .Name) || (r.field is .AnyAttribute) {
+                if needle.is_empty() { needle = val.clone() }
+            } else if r.field is .Extension {
+                if ext.is_empty() { ext = if val.starts_with(".") { val[1..val.len()].clone() } else { val.clone() } }
+            } else if (r.field is .Kind) && ascii_lower(val) == "pdf" {
+                if ext.is_empty() { ext = "pdf" }
+            }
+        }
+        if needle.is_empty() && !s.highlight_terms.is_empty() {
+            needle = s.highlight_terms[0].clone()
+        }
+        s.searching = true
+        s.search_rev = 0u64
+        s.search_gen = start_fs_scan_async(s.search_scopes, s.exclude_paths, s.home_dir, needle, ext, 250u64)
+        cmds.after(std.time.millis(25i64), Msg.PollSearch)
+    } else if effect == 19u8 {
+        let drag_paths: Vec<str> = []
+        if s.multi_selected.contains(s.drag_result_idx) {
+            for mi in s.multi_selected {
+                if mi < s.results.len() { drag_paths.push(s.results[mi].path.clone()) }
+            }
+        } else if s.drag_result_idx < s.results.len() {
+            drag_paths.push(s.results[s.drag_result_idx].path.clone())
+        }
+        let _ = start_native_file_drag(drag_paths)
     } else if effect == 6u8 {
         if !s.searching || s.search_gen == 0u64 { return }
         let po = poll_spotlight_async(
@@ -3503,6 +3550,22 @@ priv fn draw_quick_search_bar(s: AppState, p: Palette, mut v: ui.View<Msg>) {
             draw_icon_btn("quick-go", "return", p.muted_fg, "", st_go, st_go_txt, Msg.RunSearch, mut v)
         }
 
+        // Instant local natural-language / shorthand live token pills (< 1ms)
+        if s.parsed_tokens.len() > 1u64 || (s.parsed_tokens.len() == 1u64 && (s.parsed_tokens[0].label.contains(":") || s.parsed_tokens[0].label.starts_with("Modified") || s.parsed_tokens[0].label.starts_with("."))) {
+            let st_tok = v.style(style_pill_active(p))
+            let st_tok_neg = v.style(style_pill_exclude(p))
+            let st_tok_tx = v.style(ui.Style { color: .Some(p.highlight_fg), font: font_section() })
+            let st_tok_neg_tx = v.style(ui.Style { color: .Some(p.tint_red), font: font_section() })
+            v.row("nl-pills", ui.Box { w: .Fill, gap: 6.0, align: .Center }) { mut v =>
+                for ti in 0..s.parsed_tokens.len() {
+                    let tk = s.parsed_tokens[ti]
+                    v.row("nlt-$ti", ui.Box { w: .Hug, style: if tk.negated { st_tok_neg } else { st_tok } }) { mut v =>
+                        v.text("nlt-tx-$ti", tk.label, if tk.negated { st_tok_neg_tx } else { st_tok_tx })
+                    }
+                }
+            }
+        }
+
         if s.show_raw_query {
             let q = if s.compiled_query.is_empty() { "No Spotlight query" } else { s.compiled_query.clone() }
             v.text("raw-query", q, st_raw)
@@ -4829,6 +4892,12 @@ priv fn draw_results_area(s: AppState, p: Palette, mut tip: str, mut v: ui.View<
             } else {
                 v.row("res-$i", ui.Box { gap: 11.0, align: .Center, style: row_st }) { mut v =>
                     v.on_click(Msg.SelectResult { idx: i })
+                    v.on_drag { ev =>
+                        match ev.kind {
+                            .Start => .Some(Msg.DragResultOut { idx: i })
+                            _ => .None
+                        }
+                    }
                     v.on_input { move ev =>
                         match ev.kind {
                             .Down { button: .Right, .. } => .Send(Msg.ToggleRowMenu { idx: i })
@@ -4866,6 +4935,32 @@ priv fn draw_results_area(s: AppState, p: Palette, mut tip: str, mut v: ui.View<
                 }
             }
             draw_hline(p, "rsep-$i", mut v)
+        }
+        // Zero-dead-end fallback bar when Spotlight returns 0 (e.g. unindexed Dropbox folder)
+        if s.has_searched && !s.searching && s.results.is_empty() && !s.used_fs_fallback {
+            let st_fb = v.style(ui.Style {
+                bg: .Some(p.sidebar)
+                border: .Some(p.border)
+                border_w: 1.0
+                radius: 8.0
+                squircle: true
+                pad: ui.Insets.xy(12.0, 8.0)
+                animate: true
+                fade_enter: true
+                transition: tr_micro()
+            })
+            let st_fb_txt = v.style(ui.Style { color: .Some(p.muted_fg), font: font_small() })
+            let st_fb_btn = v.style(style_btn_outline(p))
+            let st_fb_btx = v.style(ui.Style { color: .Some(p.fg), font: font_small_medium() })
+            v.row("fs-fb-wrap", ui.Box { w: .Fill, pad: ui.Insets.xy(16.0, 10.0) }) { mut v =>
+                v.row("fs-fb-bar", ui.Box { w: .Fill, justify: .SpaceBetween, align: .Center, style: st_fb }) { mut v =>
+                    v.row("fs-fb-l", ui.Box { w: .Hug, gap: 8.0, align: .Center }) { mut v =>
+                        v.system_symbol("fs-fb-ic", "externaldrive.badge.questionmark", 14.0, 13.0, 1u8, .Color { color: p.tint_amber })
+                        v.text("fs-fb-tx", "No Spotlight matches — folder may still be indexing", st_fb_txt)
+                    }
+                    draw_icon_btn("fs-fb-go", "magnifyingglass", p.tint_blue, "Scan disk", st_fb_btn, st_fb_btx, Msg.RunFsFallback, mut v)
+                }
+            }
         }
         // Fill remaining table height with continuous macOS Finder/HoudahSpot zebra stripes even with 0 or few results
         let st_fill_even = v.style(ui.Style { bg: .Some(p.bg) })

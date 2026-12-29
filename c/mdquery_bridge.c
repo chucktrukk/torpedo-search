@@ -10,6 +10,7 @@
 #include <dispatch/dispatch.h>
 #include <objc/message.h>
 #include <objc/runtime.h>
+#include <dirent.h>
 #include <pthread.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -1898,4 +1899,302 @@ uint32_t ts_menu_poll(uint64_t *rev_inout) {
     }
     pthread_mutex_unlock(&g_menu.mu);
     return cmd;
+}
+
+// ---------- ZERO-DEAD-END NATIVE FILESYSTEM SCAN FALLBACK ----------
+
+typedef struct {
+    char **excludes;
+    size_t exclude_count;
+    const char *needle;
+    const char *ext;
+    size_t max_count;
+    size_t found;
+    uint64_t gen;
+    struct timespec deadline;
+    char *out;
+    size_t len;
+    size_t cap;
+} FsScanCtx;
+
+static int fs_past_deadline(const struct timespec *dl) {
+    struct timespec now;
+    clock_gettime(CLOCK_MONOTONIC, &now);
+    return (now.tv_sec > dl->tv_sec) || (now.tv_sec == dl->tv_sec && now.tv_nsec >= dl->tv_nsec);
+}
+
+static int fs_is_excluded(const FsScanCtx *ctx, const char *path, const char *name) {
+    if (name[0] == '.' && (strcmp(name, ".") == 0 || strcmp(name, "..") == 0 || strcmp(name, ".git") == 0 || strcmp(name, ".Trash") == 0)) {
+        return 1;
+    }
+    if (strcmp(name, "node_modules") == 0 || strcmp(name, ".Spotlight-V100") == 0) {
+        return 1;
+    }
+    for (size_t i = 0; i < ctx->exclude_count; i++) {
+        const char *ex = ctx->excludes[i];
+        size_t el = strlen(ex);
+        if (el == 0) continue;
+        if (strncmp(path, ex, el) == 0 && (path[el] == '\0' || path[el] == '/')) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+static int fs_ext_matches(const char *name, const char *ext) {
+    if (!ext || ext[0] == '\0') return 1;
+    const char *dot = strrchr(name, '.');
+    if (!dot || dot[1] == '\0') return 0;
+    return strcasecmp(dot + 1, ext) == 0;
+}
+
+static void fs_walk(FsScanCtx *ctx, const char *dir_path, int depth) {
+    if (depth > 7 || ctx->found >= ctx->max_count || fs_past_deadline(&ctx->deadline)) return;
+    pthread_mutex_lock(&g_hub.mu);
+    int cancelled = (g_hub.active_gen != ctx->gen);
+    pthread_mutex_unlock(&g_hub.mu);
+    if (cancelled) return;
+
+    DIR *d = opendir(dir_path);
+    if (!d) return;
+
+    struct dirent *ent;
+    char child[2048];
+    while ((ent = readdir(d)) != NULL) {
+        if (ctx->found >= ctx->max_count || fs_past_deadline(&ctx->deadline)) break;
+        const char *name = ent->d_name;
+        if (name[0] == '.' && (name[1] == '\0' || (name[1] == '.' && name[2] == '\0'))) continue;
+
+        size_t dl = strlen(dir_path);
+        if (dl > 1 && dir_path[dl - 1] == '/') {
+            snprintf(child, sizeof(child), "%s%s", dir_path, name);
+        } else {
+            snprintf(child, sizeof(child), "%s/%s", dir_path, name);
+        }
+        if (fs_is_excluded(ctx, child, name)) continue;
+
+        struct stat st;
+        if (lstat(child, &st) != 0) continue;
+        int is_dir = S_ISDIR(st.st_mode);
+        int is_reg = S_ISREG(st.st_mode);
+
+        int name_ok = (!ctx->needle || ctx->needle[0] == '\0' || strcasestr(name, ctx->needle) != NULL);
+        int ext_ok = fs_ext_matches(name, ctx->ext);
+        if (name_ok && ext_ok && (is_reg || is_dir)) {
+            char mod_s[48], cre_s[48];
+            format_epoch((time_t)st.st_mtimespec.tv_sec, mod_s, sizeof(mod_s));
+            format_epoch((time_t)st.st_birthtimespec.tv_sec, cre_s, sizeof(cre_s));
+            const char *kind = is_dir ? "Folder" : "Document";
+            long long sz = is_reg ? (long long)st.st_size : 0;
+
+            char meta[512];
+            snprintf(meta, sizeof(meta),
+                "\t%s\t%lld\t%lld\t%s\t%lld\t%s\t0\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\n",
+                kind, sz, (long long)st.st_mtimespec.tv_sec, mod_s,
+                (long long)st.st_birthtimespec.tv_sec, cre_s);
+
+            append_str_sanitized(&ctx->out, &ctx->len, &ctx->cap, child);
+            size_t mlen = strlen(meta);
+            if (ctx->len + mlen + 2 >= ctx->cap) {
+                ctx->cap = (ctx->cap + mlen + 2048) * 2;
+                char *nx = (char *)realloc(ctx->out, ctx->cap);
+                if (!nx) break;
+                ctx->out = nx;
+            }
+            memcpy(ctx->out + ctx->len, meta, mlen);
+            ctx->len += mlen;
+            ctx->out[ctx->len] = '\0';
+            ctx->found++;
+        }
+
+        if (is_dir && !S_ISLNK(st.st_mode)) {
+            // Skip .app / .framework bundles during deep scan
+            size_t nl = strlen(name);
+            int is_bundle = (nl > 4 && strcmp(name + nl - 4, ".app") == 0) ||
+                            (nl > 10 && strcmp(name + nl - 10, ".framework") == 0);
+            if (!is_bundle) {
+                fs_walk(ctx, child, depth + 1);
+            }
+        }
+    }
+    closedir(d);
+}
+
+uint64_t ts_fs_scan_start(
+    const uint8_t *scopes_ptr, size_t scopes_len,
+    const uint8_t *excludes_ptr, size_t excludes_len,
+    const uint8_t *needle_ptr, size_t needle_len,
+    const uint8_t *ext_ptr, size_t ext_len,
+    uint64_t max_count
+) {
+    ensure_queue();
+
+    char *scopy = (char *)calloc(1, scopes_len + 1);
+    char *ecopy = (char *)calloc(1, excludes_len + 1);
+    char *ncopy = (char *)calloc(1, needle_len + 1);
+    char *xcopy = (char *)calloc(1, ext_len + 1);
+    if (scopy && scopes_len > 0) memcpy(scopy, scopes_ptr, scopes_len);
+    if (ecopy && excludes_len > 0) memcpy(ecopy, excludes_ptr, excludes_len);
+    if (ncopy && needle_len > 0) memcpy(ncopy, needle_ptr, needle_len);
+    if (xcopy && ext_len > 0) memcpy(xcopy, ext_ptr, ext_len);
+
+    pthread_mutex_lock(&g_hub.mu);
+    stop_active_locked();
+    uint64_t gen = ++g_hub.active_gen;
+    g_hub.done = 0;
+    g_hub.failed = 0;
+    free(g_hub.buf);
+    g_hub.buf = NULL;
+    g_hub.buf_len = 0;
+    g_hub.data_rev++;
+    pthread_mutex_unlock(&g_hub.mu);
+
+    dispatch_async(g_hub.queue, ^{
+        FsScanCtx ctx;
+        memset(&ctx, 0, sizeof(ctx));
+        ctx.needle = ncopy ? ncopy : "";
+        ctx.ext = xcopy ? xcopy : "";
+        ctx.max_count = (max_count > 0 && max_count <= 500) ? (size_t)max_count : 250;
+        ctx.gen = gen;
+        ctx.cap = 16384;
+        ctx.out = (char *)malloc(ctx.cap);
+        if (ctx.out) ctx.out[0] = '\0';
+
+        clock_gettime(CLOCK_MONOTONIC, &ctx.deadline);
+        ctx.deadline.tv_sec += 2;
+        ctx.deadline.tv_nsec += 500000000L;
+        if (ctx.deadline.tv_nsec >= 1000000000L) {
+            ctx.deadline.tv_sec += 1;
+            ctx.deadline.tv_nsec -= 1000000000L;
+        }
+
+        // Parse newline-separated excludes
+        char *ex_arr[64];
+        size_t ex_cnt = 0;
+        if (ecopy && ecopy[0] != '\0') {
+            char *sp = NULL;
+            char *tok = strtok_r(ecopy, "\n", &sp);
+            while (tok && ex_cnt < 64) {
+                if (tok[0] != '\0') ex_arr[ex_cnt++] = tok;
+                tok = strtok_r(NULL, "\n", &sp);
+            }
+        }
+        ctx.excludes = ex_arr;
+        ctx.exclude_count = ex_cnt;
+
+        if (scopy && scopy[0] != '\0' && ctx.out) {
+            char *sp = NULL;
+            char *tok = strtok_r(scopy, "\n", &sp);
+            while (tok && ctx.found < ctx.max_count) {
+                if (tok[0] != '\0') {
+                    fs_walk(&ctx, tok, 0);
+                }
+                tok = strtok_r(NULL, "\n", &sp);
+            }
+        }
+
+        pthread_mutex_lock(&g_hub.mu);
+        if (g_hub.active_gen == gen) {
+            free(g_hub.buf);
+            g_hub.buf = ctx.out;
+            g_hub.buf_len = ctx.len;
+            g_hub.data_rev++;
+            g_hub.done = 1;
+        } else {
+            free(ctx.out);
+        }
+        pthread_mutex_unlock(&g_hub.mu);
+
+        free(scopy);
+        free(ecopy);
+        free(ncopy);
+        free(xcopy);
+    });
+
+    return gen;
+}
+
+// ---------- NATIVE FILE DRAG-OUT (to Finder, Slack, Mail, T3 Code) ----------
+
+static unsigned long ts_drag_source_ops(id self, SEL _cmd, id session, long context) {
+    (void)self; (void)_cmd; (void)session; (void)context;
+    return 1UL; // NSDragOperationCopy
+}
+
+uint64_t ts_drag_files_start(const uint8_t *paths_ptr, size_t paths_len) {
+    if (!paths_ptr || paths_len == 0) return 0;
+    char *pcopy = (char *)malloc(paths_len + 1);
+    if (!pcopy) return 0;
+    memcpy(pcopy, paths_ptr, paths_len);
+    pcopy[paths_len] = '\0';
+
+    dispatch_async(dispatch_get_main_queue(), ^{
+        Class nsapp_cls = objc_getClass("NSApplication");
+        id app = nsapp_cls ? ((id (*)(id, SEL))objc_msgSend)((id)nsapp_cls, sel_registerName("sharedApplication")) : NULL;
+        id win = app ? ((id (*)(id, SEL))objc_msgSend)(app, sel_registerName("keyWindow")) : NULL;
+        id view = win ? ((id (*)(id, SEL))objc_msgSend)(win, sel_registerName("contentView")) : NULL;
+        id ev = app ? ((id (*)(id, SEL))objc_msgSend)(app, sel_registerName("currentEvent")) : NULL;
+        if (!view || !ev) {
+            free(pcopy);
+            return;
+        }
+
+        Class arr_cls = objc_getClass("NSMutableArray");
+        Class url_cls = objc_getClass("NSURL");
+        Class di_cls = objc_getClass("NSDraggingItem");
+        Class ws_cls = objc_getClass("NSWorkspace");
+        id items = ((id (*)(id, SEL))objc_msgSend)((id)arr_cls, sel_registerName("array"));
+        id ws = ws_cls ? ((id (*)(id, SEL))objc_msgSend)((id)ws_cls, sel_registerName("sharedWorkspace")) : NULL;
+
+        // Current mouse location in view coordinates
+        CGPoint loc = ((CGPoint (*)(id, SEL))objc_msgSend)(ev, sel_registerName("locationInWindow"));
+
+        char *sp = NULL;
+        char *tok = strtok_r(pcopy, "\n", &sp);
+        int idx = 0;
+        while (tok && idx < 32) {
+            if (tok[0] != '\0') {
+                id ns_path = objc_str(tok);
+                id url = ((id (*)(id, SEL, id))objc_msgSend)((id)url_cls, sel_registerName("fileURLWithPath:"), ns_path);
+                if (url) {
+                    id alloc_di = ((id (*)(id, SEL))objc_msgSend)((id)di_cls, sel_registerName("alloc"));
+                    id di = ((id (*)(id, SEL, id))objc_msgSend)(alloc_di, sel_registerName("initWithPasteboardWriter:"), url);
+                    if (di) {
+                        id icon = ws ? ((id (*)(id, SEL, id))objc_msgSend)(ws, sel_registerName("iconForFile:"), ns_path) : NULL;
+                        CGRect frame = CGRectMake(loc.x - 16.0 + (CGFloat)(idx * 4), loc.y - 16.0 - (CGFloat)(idx * 4), 36.0, 36.0);
+                        ((void (*)(id, SEL, CGRect, id))objc_msgSend)(di, sel_registerName("setDraggingFrame:contents:"), frame, icon);
+                        ((void (*)(id, SEL, id))objc_msgSend)(items, sel_registerName("addObject:"), di);
+                        idx++;
+                    }
+                }
+            }
+            tok = strtok_r(NULL, "\n", &sp);
+        }
+        free(pcopy);
+
+        if (idx == 0) return;
+
+        Class nsobj = objc_getClass("NSObject");
+        Class dcls = objc_getClass("TSDragSource");
+        if (!dcls) {
+            dcls = objc_allocateClassPair(nsobj, "TSDragSource", 0);
+            if (dcls) {
+                class_addMethod(dcls, sel_registerName("draggingSession:sourceOperationMaskForDraggingContext:"), (IMP)ts_drag_source_ops, "Q@:@q");
+                objc_registerClassPair(dcls);
+            }
+        }
+        if (!dcls) return;
+        static id g_drag_src = NULL;
+        if (!g_drag_src) {
+            g_drag_src = ((id (*)(id, SEL))objc_msgSend)((id)dcls, sel_registerName("new"));
+        }
+        ((id (*)(id, SEL, id, id, id))objc_msgSend)(
+            view,
+            sel_registerName("beginDraggingSessionWithItems:event:source:"),
+            items,
+            ev,
+            g_drag_src
+        );
+    });
+    return 1;
 }

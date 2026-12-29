@@ -27,6 +27,43 @@ pub extern service MdBridge {
     fn menu_poll(@ptr mut rev: [u64]) -> u32 = "ts_menu_poll"
     fn menu_open_new_window() = "ts_menu_open_new_window"
     fn menu_set_window_origin(x: f64, y: f64) = "ts_menu_set_window_origin"
+    fn fs_scan_start(scopes: [u8], excludes: [u8], needle: [u8], ext: [u8], max_count: u64) -> u64 = "ts_fs_scan_start"
+    fn drag_files_start(paths: [u8]) -> u64 = "ts_drag_files_start"
+}
+
+pub fn start_fs_scan_async(
+    scopes: Vec<str>,
+    excludes: Vec<str>,
+    home_dir: str,
+    needle: str,
+    ext: str,
+    max_count: u64,
+) -> u64 needs { MdBridge } {
+    let sc_list: Vec<str> = []
+    for s in scopes {
+        let ex = expand_tilde(s, home_dir)
+        if !ex.is_empty() { sc_list.push(move ex) }
+    }
+    if sc_list.is_empty() && !home_dir.is_empty() { sc_list.push(home_dir.clone()) }
+    let ex_list: Vec<str> = []
+    for e in excludes {
+        let ex = expand_tilde(e, home_dir)
+        if !ex.is_empty() { ex_list.push(move ex) }
+    }
+    let sc_joined = std.text.join(sc_list, "\n")
+    let ex_joined = std.text.join(ex_list, "\n")
+    let sc_b = std.bytes.of_str(sc_joined)
+    let ex_b = std.bytes.of_str(ex_joined)
+    let nd_b = std.bytes.of_str(needle)
+    let ext_b = std.bytes.of_str(ext)
+    MdBridge.fs_scan_start(sc_b.view_of(), ex_b.view_of(), nd_b.view_of(), ext_b.view_of(), max_count)
+}
+
+pub fn start_native_file_drag(paths: Vec<str>) -> bool needs { MdBridge } {
+    if paths.is_empty() { return false }
+    let joined = std.text.join(paths, "\n")
+    let pb = std.bytes.of_str(joined)
+    MdBridge.drag_files_start(pb.view_of()) != 0u64
 }
 
 pub fn sync_extra_columns_mask(cols: Vec<TableColumn>) needs { MdBridge } {

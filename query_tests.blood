@@ -105,3 +105,11 @@ test "parse_ai_search_spec_opencode_output" {
         assert(spec.rules[1].value == "1")
     }
 }
+
+test "natural language quick query expands plain English into Spotlight clauses" {
+    let parsed = parse_quick_query("pdfs about offers last 30 days > 5mb")
+    assert(parsed.spotlight_query.contains("com.adobe.pdf"))
+    assert(parsed.spotlight_query.contains("*offers*"))
+    assert(parsed.spotlight_query.contains("$$time.today(-30)"))
+    assert(parsed.spotlight_query.contains("kMDItemFSSize > 5242880"))
+}

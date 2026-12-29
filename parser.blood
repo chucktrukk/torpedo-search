@@ -161,8 +161,144 @@ priv fn tokenize_quick_query(input: str) -> Vec<RawTok> {
     out
 }
 
+priv fn parse_size_bytes(raw: str) -> Option<u64> {
+    let s = ascii_lower(raw.trim())
+    if s.ends_with("gb") && s.len() > 2u64 {
+        let n: Option<u64> = try std.num.parse_u64(s[0..(s.len() - 2u64)].clone())
+        if n is .Some(v) { return .Some(v * 1073741824u64) }
+    }
+    if s.ends_with("mb") && s.len() > 2u64 {
+        let n: Option<u64> = try std.num.parse_u64(s[0..(s.len() - 2u64)].clone())
+        if n is .Some(v) { return .Some(v * 1048576u64) }
+    }
+    if s.ends_with("kb") && s.len() > 2u64 {
+        let n: Option<u64> = try std.num.parse_u64(s[0..(s.len() - 2u64)].clone())
+        if n is .Some(v) { return .Some(v * 1024u64) }
+    }
+    .None
+}
+
+priv fn nl_plural_kind(word_lo: str) -> Option<str> {
+    match word_lo {
+        "pdfs" => .Some("pdf")
+        "videos" => .Some("video")
+        "movies" => .Some("video")
+        "images" => .Some("image")
+        "photos" => .Some("image")
+        "pictures" => .Some("image")
+        "songs" => .Some("audio")
+        "spreadsheets" => .Some("spreadsheet")
+        "presentations" => .Some("presentation")
+        "slides" => .Some("presentation")
+        "folders" => .Some("folder")
+        "archives" => .Some("archive")
+        "zips" => .Some("archive")
+        _ => .None
+    }
+}
+
+priv fn is_nl_filler(w: str) -> bool {
+    match w {
+        "about" => true
+        "modified" => true
+        "updated" => true
+        "files" => true
+        "from" => true
+        "the" => true
+        "in" => true
+        "larger" => true
+        "bigger" => true
+        "than" => true
+        "over" => true
+        _ => false
+    }
+}
+
+priv fn expand_natural_tokens(raw_toks: Vec<RawTok>) -> Vec<RawTok> {
+    // First detect if any natural-language pattern exists so plain single-word queries stay untouched.
+    let has_nl = false
+    let n = raw_toks.len()
+    for i in 0..n {
+        if raw_toks[i].quoted { continue }
+        let lo = ascii_lower(raw_toks[i].text)
+        if nl_plural_kind(lo) is .Some(_) { has_nl = true }
+        if lo == "today" || lo == "yesterday" { has_nl = true }
+        if (lo == "last" || lo == "past") && i + 1u64 < n { has_nl = true }
+        if (lo == ">" || lo == "over") && i + 1u64 < n && (parse_size_bytes(raw_toks[i + 1u64].text) is .Some(_)) { has_nl = true }
+        if lo.starts_with(">") && lo.len() > 1u64 && (parse_size_bytes(lo[1..lo.len()].clone()) is .Some(_)) { has_nl = true }
+    }
+    if !has_nl { return raw_toks.clone() }
+
+    let out: Vec<RawTok> = []
+    let i: u64 = 0u64
+    while i < n {
+        let tok = raw_toks[i]
+        if tok.quoted {
+            out.push(RawTok { text: tok.text.clone(), quoted: tok.quoted })
+            i += 1u64
+            continue
+        }
+        let lo = ascii_lower(tok.text)
+        if nl_plural_kind(lo) is .Some(k) {
+            out.push(RawTok { text: "kind:$k", quoted: false })
+            i += 1u64
+            continue
+        }
+        if lo == "today" || lo == "yesterday" {
+            out.push(RawTok { text: "modified:$lo", quoted: false })
+            i += 1u64
+            continue
+        }
+        if (lo == "last" || lo == "past") && i + 1u64 < n {
+            let nxt = ascii_lower(raw_toks[i + 1u64].text)
+            if nxt == "week" {
+                out.push(RawTok { text: "modified:7d", quoted: false })
+                i += 2u64
+                continue
+            }
+            if nxt == "month" {
+                out.push(RawTok { text: "modified:30d", quoted: false })
+                i += 2u64
+                continue
+            }
+            let num: Option<u64> = try std.num.parse_u64(nxt)
+            if num is .Some(days) && i + 2u64 < n {
+                let u = ascii_lower(raw_toks[i + 2u64].text)
+                if u == "day" || u == "days" || u == "d" {
+                    out.push(RawTok { text: "modified:${days}d", quoted: false })
+                    i += 3u64
+                    continue
+                }
+            }
+        }
+        if (lo == ">" || lo == "over") && i + 1u64 < n {
+            if parse_size_bytes(raw_toks[i + 1u64].text) is .Some(bytes) {
+                let kb = bytes / 1024u64
+                out.push(RawTok { text: "size>:$kb", quoted: false })
+                i += 2u64
+                continue
+            }
+        }
+        if lo.starts_with(">") && lo.len() > 1u64 {
+            if parse_size_bytes(lo[1..lo.len()].clone()) is .Some(bytes) {
+                let kb = bytes / 1024u64
+                out.push(RawTok { text: "size>:$kb", quoted: false })
+                i += 1u64
+                continue
+            }
+        }
+        if is_nl_filler(lo) {
+            i += 1u64
+            continue
+        }
+        out.push(RawTok { text: tok.text.clone(), quoted: tok.quoted })
+        i += 1u64
+    }
+    out
+}
+
 pub fn parse_quick_query(input: str) -> ParsedQuickQuery {
-    let raw_toks = tokenize_quick_query(input)
+    let raw_toks = expand_natural_tokens(tokenize_quick_query(input))
     let clauses: Vec<str> = []
     let ops: Vec<str> = []
     let highlights: Vec<str> = []
