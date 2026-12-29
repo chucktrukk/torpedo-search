@@ -8,6 +8,7 @@ pub enum DropdownTarget {
     RuleField { group_id: u64, rule_id: u64 }
     RuleOp { group_id: u64, rule_id: u64 }
     RuleKindVal { group_id: u64, rule_id: u64 }
+    RuleUnit { group_id: u64, rule_id: u64 }
     PostFilterMode
 }
 
@@ -141,6 +142,7 @@ pub enum Msg {
     PickRuleField { group_id: u64, rule_id: u64, field: CriterionField }
     PickRuleOp { group_id: u64, rule_id: u64, op: RelOp }
     PickRuleValue { group_id: u64, rule_id: u64, value: str }
+    PickRuleUnit { group_id: u64, rule_id: u64, unit: str }
     PickPostFilterMode { mode: PostFilterMode }
     CloseAllOverlays
     ToggleColumn { kind: ColumnKind }
@@ -407,9 +409,62 @@ priv fn default_op_for_field(f: CriterionField) -> RelOp {
         .Extension => .Is
         .Tag => .Is
         .ModifiedDate => .WithinLastDays
+        .CreatedDate => .WithinLastDays
+        .LastOpenedDate => .WithinLastDays
         .FileSizeKb => .GreaterThan
         .AnyAttribute => .Contains
     }
+}
+
+priv fn default_unit_for_field(f: CriterionField) -> str {
+    if f.is_date() { return "days" }
+    if f is .FileSizeKb { return "MB" }
+    ""
+}
+
+priv fn display_kind_label(raw: str) -> str {
+    let lv = ascii_lower(raw.trim())
+    match lv {
+        "" => "- Any"
+        "- any" => "- Any"
+        "any" => "- Any"
+        "alias" => "Alias"
+        "application" => "Application"
+        "archive" => "Archive"
+        "audio" => "Audio"
+        "disk image" => "Disk Image"
+        "document" => "Document"
+        "folder" => "Folder"
+        "font" => "Font"
+        "image" => "Image"
+        "mail" => "Mail"
+        "pdf" => "PDF"
+        "presentation" => "Presentation"
+        "source code" => "Source Code"
+        "code" => "Source Code"
+        "spreadsheet" => "Spreadsheet"
+        "text" => "Text"
+        "video" => "Video"
+        "word processing" => "Word Processing"
+        _ => raw.trim()
+    }
+}
+
+priv fn find_rule_in_state(s: AppState, group_id: u64, rule_id: u64) -> Option<CriterionRule> {
+    if group_id == s.root_group.id {
+        for r in s.root_group.rules {
+            if r.id == rule_id { return .Some(r.clone()) }
+        }
+    } else {
+        for sg in s.root_group.subgroups {
+            if sg.id == group_id {
+                for r in sg.rules {
+                    if r.id == rule_id { return .Some(r.clone()) }
+                }
+            }
+        }
+    }
+    .None
 }
 
 priv fn mutate_rule_in_vec(mut rules: Vec<CriterionRule>, rule_id: u64, kind: u8, val: str) {
@@ -1600,6 +1655,14 @@ pub fn reduce_pure(mut s: AppState, move msg: Msg) -> u8 {
                     if s.root_group.rules[i].id == rule_id {
                         s.root_group.rules[i].field = field
                         s.root_group.rules[i].op = default_op_for_field(field)
+                        s.root_group.rules[i].unit = default_unit_for_field(field)
+                        if field.is_date() && s.root_group.rules[i].value.is_empty() {
+                            s.root_group.rules[i].value = "7"
+                        } else if field is .Kind && s.root_group.rules[i].value.is_empty() {
+                            s.root_group.rules[i].value = "- Any"
+                        } else if field is .FileSizeKb && s.root_group.rules[i].value.is_empty() {
+                            s.root_group.rules[i].value = "10"
+                        }
                     }
                 }
             } else {
@@ -1609,6 +1672,14 @@ pub fn reduce_pure(mut s: AppState, move msg: Msg) -> u8 {
                             if s.root_group.subgroups[gi].rules[i].id == rule_id {
                                 s.root_group.subgroups[gi].rules[i].field = field
                                 s.root_group.subgroups[gi].rules[i].op = default_op_for_field(field)
+                                s.root_group.subgroups[gi].rules[i].unit = default_unit_for_field(field)
+                                if field.is_date() && s.root_group.subgroups[gi].rules[i].value.is_empty() {
+                                    s.root_group.subgroups[gi].rules[i].value = "7"
+                                } else if field is .Kind && s.root_group.subgroups[gi].rules[i].value.is_empty() {
+                                    s.root_group.subgroups[gi].rules[i].value = "- Any"
+                                } else if field is .FileSizeKb && s.root_group.subgroups[gi].rules[i].value.is_empty() {
+                                    s.root_group.subgroups[gi].rules[i].value = "10"
+                                }
                             }
                         }
                     }
@@ -1617,7 +1688,30 @@ pub fn reduce_pure(mut s: AppState, move msg: Msg) -> u8 {
             s.open_dropdown = .None
             s.dropdown_query = ""
             recompute_query_preview(mut s)
-            0u8
+            1u8
+        }
+        .PickRuleUnit { group_id, rule_id, unit } => {
+            if group_id == s.root_group.id {
+                for i in 0..s.root_group.rules.len() {
+                    if s.root_group.rules[i].id == rule_id {
+                        s.root_group.rules[i].unit = unit.clone()
+                    }
+                }
+            } else {
+                for gi in 0..s.root_group.subgroups.len() {
+                    if s.root_group.subgroups[gi].id == group_id {
+                        for i in 0..s.root_group.subgroups[gi].rules.len() {
+                            if s.root_group.subgroups[gi].rules[i].id == rule_id {
+                                s.root_group.subgroups[gi].rules[i].unit = unit.clone()
+                            }
+                        }
+                    }
+                }
+            }
+            s.open_dropdown = .None
+            s.dropdown_query = ""
+            recompute_query_preview(mut s)
+            1u8
         }
         .PickRuleOp { group_id, rule_id, op } => {
             if group_id == s.root_group.id {
@@ -3546,18 +3640,45 @@ priv fn draw_rule_row(group_id: u64, rule: CriterionRule, conn: str, p: Palette,
         )
         v.button_styled(
             "$key_prefix-op",
-            "${rule.op.label()} ▾",
+            "${rule.op.label_for(rule.field)} ▾",
             st_sel,
             Msg.OpenDropdown { target: .RuleOp { group_id: group_id, rule_id: rule.id } },
         )
-        if rule.field is .Kind {
-            let kind_lbl = if rule.value.is_empty() { "Select kind... ▾" } else { "${rule.value} ▾" }
+        if rule.op is .IsSet {
+            v.spacer("$key_prefix-isset-sp", .Fill, .Fixed { pt: 1.0 })
+        } else if rule.field is .Kind {
+            let kind_lbl = "${display_kind_label(rule.value)} ▾"
             v.row("$key_prefix-kwrap", ui.Box { w: .Fill }) { mut v =>
                 v.button_styled(
                     "$key_prefix-kbtn",
                     kind_lbl,
                     st_sel,
                     Msg.OpenDropdown { target: .RuleKindVal { group_id: group_id, rule_id: rule.id } },
+                )
+            }
+        } else if rule.field.is_date() || (rule.field is .FileSizeKb) {
+            let u_lbl = if !rule.unit.is_empty() {
+                rule.unit.clone()
+            } else if rule.field.is_date() {
+                "days"
+            } else {
+                "KB"
+            }
+            v.row("$key_prefix-uwrap", ui.Box { w: .Fill, gap: 6.0, align: .Center }) { mut v =>
+                v.col("$key_prefix-nbox", ui.Box { w: .Fixed { pt: 72.0 } }) { mut v =>
+                    v.field(
+                        "$key_prefix-val",
+                        rule.field.placeholder(),
+                        rule.value,
+                        ui.FieldSpec { h: .Fixed { pt: 30.0 }, style: st_field },
+                    ) { move val => Msg.SetRuleValue { group_id: group_id, rule_id: rule.id, value: move val } }
+                    v.on_key(ui.KeyIn.Enter, ui.Mods {}, Msg.RunSearch)
+                }
+                v.button_styled(
+                    "$key_prefix-unit",
+                    "$u_lbl ▾",
+                    st_sel,
+                    Msg.OpenDropdown { target: .RuleUnit { group_id: group_id, rule_id: rule.id } },
                 )
             }
         } else {
@@ -3860,63 +3981,119 @@ priv fn draw_smart_dropdown_overlay(s: AppState, p: Palette, mut v: ui.View<Msg>
                 v.col("dd-list", ui.Box { w: .Fill, gap: 1.0 }) { mut v =>
                     match target {
                         .RuleField { group_id, rule_id } => {
-                            let fields: Vec<CriterionField> = [
-                                .Name, .TextContent, .Kind, .Extension, .Tag, .ModifiedDate, .FileSizeKb, .AnyAttribute,
+                            let cur_f: CriterionField = if find_rule_in_state(s, group_id, rule_id) is .Some(r) { r.field } else { .Name }
+                            let all_fields: Vec<CriterionField> = [
+                                .Name, .TextContent, .Extension, .Kind, .ModifiedDate, .CreatedDate, .LastOpenedDate, .FileSizeKb, .Tag, .AnyAttribute,
                             ]
-                            for fi in 0..fields.len() {
-                                let f = fields[fi]
+                            for fi in 0..all_fields.len() {
+                                let f = all_fields[fi]
                                 let lbl = f.label()
                                 if !q.is_empty() && !ascii_lower(lbl).contains(q) { continue }
-                                v.row("ddf-$fi", ui.Box { w: .Fill, justify: .SpaceBetween, align: .Center, style: st_row }) { mut v =>
+                                let is_cur = f == cur_f
+                                v.row("ddf-$fi", ui.Box { w: .Fill, gap: 8.0, align: .Center, style: st_row }) { mut v =>
                                     v.on_click(Msg.PickRuleField { group_id: group_id, rule_id: rule_id, field: f })
+                                    if is_cur {
+                                        v.icon("ddf-ck-$fi", "checkmark", ui.Size { w: 12.0, h: 12.0 }, ui.IconSpec { kind: .Symbol, weight: 2u8, pt_size: 11.0, tint: .Color { color: p.tint_blue }, overlay: true })
+                                    } else {
+                                        v.spacer("ddf-sp-$fi", .Fixed { pt: 12.0 }, .Fixed { pt: 12.0 })
+                                    }
                                     v.text("ddft-$fi", lbl, st_txt)
                                 }
                             }
                         }
                         .RuleOp { group_id, rule_id } => {
-                            let ops: Vec<RelOp> = [
-                                .Contains, .Is, .IsNot, .BeginsWith, .EndsWith, .WithinLastDays, .GreaterThan, .LessThan,
-                            ]
+                            let cur_r = find_rule_in_state(s, group_id, rule_id)
+                            let cur_f: CriterionField = if cur_r is .Some(r) { r.field } else { .Name }
+                            let cur_o: RelOp = if cur_r is .Some(r) { r.op } else { .Contains }
+                            let ops = cur_f.valid_ops()
                             for oi in 0..ops.len() {
                                 let o = ops[oi]
-                                let lbl = o.label()
+                                let lbl = o.label_for(cur_f)
                                 if !q.is_empty() && !ascii_lower(lbl).contains(q) { continue }
-                                v.row("ddo-$oi", ui.Box { w: .Fill, justify: .SpaceBetween, align: .Center, style: st_row }) { mut v =>
+                                let is_cur = o == cur_o
+                                v.row("ddo-$oi", ui.Box { w: .Fill, gap: 8.0, align: .Center, style: st_row }) { mut v =>
                                     v.on_click(Msg.PickRuleOp { group_id: group_id, rule_id: rule_id, op: o })
+                                    if is_cur {
+                                        v.icon("ddo-ck-$oi", "checkmark", ui.Size { w: 12.0, h: 12.0 }, ui.IconSpec { kind: .Symbol, weight: 2u8, pt_size: 11.0, tint: .Color { color: p.tint_blue }, overlay: true })
+                                    } else {
+                                        v.spacer("ddo-sp-$oi", .Fixed { pt: 12.0 }, .Fixed { pt: 12.0 })
+                                    }
                                     v.text("ddot-$oi", lbl, st_txt)
                                 }
                             }
                         }
+                        .RuleUnit { group_id, rule_id } => {
+                            let cur_r = find_rule_in_state(s, group_id, rule_id)
+                            let cur_f: CriterionField = if cur_r is .Some(r) { r.field } else { .ModifiedDate }
+                            let cur_u = if cur_r is .Some(r) && !r.unit.is_empty() {
+                                r.unit.clone()
+                            } else if cur_f.is_date() {
+                                "days"
+                            } else {
+                                "KB"
+                            }
+                            let units: Vec<str> = if cur_f.is_date() {
+                                ["minutes", "hours", "days", "weeks", "months", "years"]
+                            } else {
+                                ["KB", "MB", "GB"]
+                            }
+                            for ui_i in 0..units.len() {
+                                let uv = units[ui_i].clone()
+                                if !q.is_empty() && !ascii_lower(uv).contains(q) { continue }
+                                let is_cur = ascii_lower(uv) == ascii_lower(cur_u)
+                                v.row("ddu-$ui_i", ui.Box { w: .Fill, gap: 8.0, align: .Center, style: st_row }) { mut v =>
+                                    v.on_click(Msg.PickRuleUnit { group_id: group_id, rule_id: rule_id, unit: uv.clone() })
+                                    if is_cur {
+                                        v.icon("ddu-ck-$ui_i", "checkmark", ui.Size { w: 12.0, h: 12.0 }, ui.IconSpec { kind: .Symbol, weight: 2u8, pt_size: 11.0, tint: .Color { color: p.tint_blue }, overlay: true })
+                                    } else {
+                                        v.spacer("ddu-sp-$ui_i", .Fixed { pt: 12.0 }, .Fixed { pt: 12.0 })
+                                    }
+                                    v.text("ddut-$ui_i", uv, st_txt)
+                                }
+                            }
+                        }
                         .RuleKindVal { group_id, rule_id } => {
+                            let cur_k = if find_rule_in_state(s, group_id, rule_id) is .Some(r) { display_kind_label(r.value) } else { "- Any" }
                             let kinds: Vec<(str, str)> = [
-                                ("video", "film"),
-                                ("image", "photo"),
-                                ("pdf", "doc.richtext"),
-                                ("audio", "waveform"),
-                                ("document", "doc.text"),
-                                ("folder", "folder"),
-                                ("archive", "archivebox"),
-                                ("presentation", "play.rectangle"),
-                                ("spreadsheet", "tablecells"),
-                                ("font", "textformat"),
-                                ("code", "chevron.left.forwardslash.chevron.right"),
-                                ("application", "app.dashed"),
+                                ("- Any", "circle.dotted"),
+                                ("Alias", "arrow.uturn.forward.square"),
+                                ("Application", "app.dashed"),
+                                ("Archive", "archivebox"),
+                                ("Audio", "waveform"),
+                                ("Disk Image", "externaldrive"),
+                                ("Document", "doc.text"),
+                                ("Folder", "folder"),
+                                ("Font", "textformat"),
+                                ("Image", "photo"),
+                                ("Mail", "envelope"),
+                                ("PDF", "doc.richtext"),
+                                ("Presentation", "play.rectangle"),
+                                ("Source Code", "chevron.left.forwardslash.chevron.right"),
+                                ("Spreadsheet", "tablecells"),
+                                ("Text", "doc.plaintext"),
+                                ("Video", "film"),
+                                ("Word Processing", "doc.append"),
                             ]
                             let matched: Vec<u64> = []
                             for ki in 0..kinds.len() {
                                 let (kv_r, _) = kinds[ki]
                                 if q.is_empty() || ascii_lower(kv_r).contains(q) { matched.push(ki) }
                             }
-                            let max_vis: u64 = 8u64
+                            let max_vis: u64 = 10u64
                             let start = if matched.len() > max_vis && s.dd_scroll > matched.len() - max_vis { matched.len() - max_vis } else if matched.len() <= max_vis { 0u64 } else { s.dd_scroll }
                             let end = if start + max_vis < matched.len() { start + max_vis } else { matched.len() }
                             for mi in start..end {
                                 let ki = matched[mi]
                                 let (kv_r, kic) = kinds[ki]
                                 let kv = kv_r.clone()
+                                let is_cur = ascii_lower(kv) == ascii_lower(cur_k)
                                 v.row("ddk-$ki", ui.Box { w: .Fill, gap: 8.0, align: .Center, style: st_row }) { mut v =>
                                     v.on_click(Msg.PickRuleValue { group_id: group_id, rule_id: rule_id, value: kv.clone() })
-                                    v.icon("ddkic-$ki", kic, ui.Size { w: 14.0, h: 14.0 }, ui.IconSpec { kind: .Symbol, weight: 1u8, pt_size: 13.0, tint: .Color { color: p.tint_blue }, overlay: true })
+                                    if is_cur {
+                                        v.icon("ddk-ck-$ki", "checkmark", ui.Size { w: 12.0, h: 12.0 }, ui.IconSpec { kind: .Symbol, weight: 2u8, pt_size: 11.0, tint: .Color { color: p.tint_blue }, overlay: true })
+                                    } else {
+                                        v.icon("ddkic-$ki", kic, ui.Size { w: 13.0, h: 13.0 }, ui.IconSpec { kind: .Symbol, weight: 1u8, pt_size: 12.0, tint: .Color { color: p.tint_blue }, overlay: true })
+                                    }
                                     v.text("ddkt-$ki", kv, st_txt)
                                 }
                             }
@@ -3934,8 +4111,14 @@ priv fn draw_smart_dropdown_overlay(s: AppState, p: Palette, mut v: ui.View<Msg>
                                 let m = modes[mi]
                                 let lbl = m.label()
                                 if !q.is_empty() && !ascii_lower(lbl).contains(q) { continue }
-                                v.row("ddm-$mi", ui.Box { w: .Fill, align: .Center, style: st_row }) { mut v =>
+                                let is_cur = m == s.post_filter.mode
+                                v.row("ddm-$mi", ui.Box { w: .Fill, gap: 8.0, align: .Center, style: st_row }) { mut v =>
                                     v.on_click(Msg.PickPostFilterMode { mode: m })
+                                    if is_cur {
+                                        v.icon("ddm-ck-$mi", "checkmark", ui.Size { w: 12.0, h: 12.0 }, ui.IconSpec { kind: .Symbol, weight: 2u8, pt_size: 11.0, tint: .Color { color: p.tint_blue }, overlay: true })
+                                    } else {
+                                        v.spacer("ddm-sp-$mi", .Fixed { pt: 12.0 }, .Fixed { pt: 12.0 })
+                                    }
                                     v.text("ddmt-$mi", lbl, st_txt)
                                 }
                             }

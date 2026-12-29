@@ -4,18 +4,35 @@ namespace torpedo_search;
 // HoudahSpot-style path exclusion matcher (inner search scopes override outer exclusions),
 // and post-query regex/text result filtering.
 
-priv fn compile_single_attr(attr: str, field: CriterionField, op: RelOp, raw_val: str) -> str {
+priv fn compile_single_attr(attr: str, field: CriterionField, op: RelOp, raw_val: str, raw_unit: str) -> str {
+    if op is .IsSet {
+        return "$attr == \"*\""
+    }
     let val = raw_val.trim()
     if val.is_empty() { return "" }
 
     if field is .Kind {
         let lv = ascii_lower(val)
+        if lv == "- any" || lv == "any" { return "" }
         let clause = match lv {
             "pdf" => "($attr == \"com.adobe.pdf\" || kMDItemFSName == \"*.pdf\"c)"
+            "alias" => "$attr == \"com.apple.alias-file\""
+            "application" => "$attr == \"com.apple.application\""
             "archive" => "($attr == \"public.archive\" && $attr != \"public.content\")"
+            "audio" => "$attr == \"public.audio\""
+            "disk image" => "$attr == \"public.disk-image\""
             "document" => "($attr == \"public.content\" || $attr == \"com.microsoft.word.doc\" || $attr == \"com.microsoft.excel.xls\")"
-            "spreadsheet" => "($attr == \"public.spreadsheet\" || $attr == \"com.apple.iwork.numbers.numbers\" || $attr == \"com.apple.iwork.numbers.sffnumbers\" || $attr == \"com.microsoft.excel.xls\" || $attr == \"org.openxmlformats.spreadsheetml.sheet\")"
             "folder" => "($attr == \"public.folder\" || $attr == \"public.volume\" || $attr == \"com.apple.mount-point\")"
+            "font" => "$attr == \"public.font\""
+            "image" => "$attr == \"public.image\""
+            "mail" => "($attr == \"public.email-message\" || $attr == \"public.message\")"
+            "presentation" => "$attr == \"public.presentation\""
+            "source code" => "$attr == \"public.source-code\""
+            "code" => "$attr == \"public.source-code\""
+            "spreadsheet" => "($attr == \"public.spreadsheet\" || $attr == \"com.apple.iwork.numbers.numbers\" || $attr == \"com.apple.iwork.numbers.sffnumbers\" || $attr == \"com.microsoft.excel.xls\" || $attr == \"org.openxmlformats.spreadsheetml.sheet\")"
+            "text" => "$attr == \"public.text\""
+            "video" => "$attr == \"public.movie\""
+            "word processing" => "($attr == \"com.apple.iwork.pages.sffpages\" || $attr == \"com.apple.iwork.pages.pages\" || $attr == \"com.microsoft.word.doc\" || $attr == \"org.openxmlformats.wordprocessingml.document\")"
             _ => {
                 let uti = escape_md_string(kind_to_uti(val))
                 "$attr == \"$uti\""
@@ -36,9 +53,30 @@ priv fn compile_single_attr(attr: str, field: CriterionField, op: RelOp, raw_val
         }
     }
 
-    if field is .ModifiedDate {
-        if op is .WithinLastDays {
-            if date_macro_to_clause(val) is .Some(c) { return c }
+    if field.is_date() {
+        let parsed_n: Option<u64> = try std.num.parse_u64(val)
+        if parsed_n is .Some(n) {
+            let u = ascii_lower(raw_unit.trim())
+            let expr = if u == "minutes" {
+                let secs = n * 60u64
+                "$$time.now(-$secs)"
+            } else if u == "hours" {
+                let secs = n * 3600u64
+                "$$time.now(-$secs)"
+            } else if u == "weeks" {
+                let days = n * 7u64
+                "$$time.today(-$days)"
+            } else if u == "months" {
+                "$$time.this_month(-$n)"
+            } else if u == "years" {
+                "$$time.this_year(-$n)"
+            } else {
+                "$$time.today(-$n)"
+            }
+            return match op {
+                .LessThan => "$attr < $expr"
+                _ => "$attr >= $expr"
+            }
         }
         if date_macro_to_clause(val) is .Some(c) { return c }
         return ""
@@ -46,8 +84,10 @@ priv fn compile_single_attr(attr: str, field: CriterionField, op: RelOp, raw_val
 
     if field is .FileSizeKb {
         let parsed: Option<u64> = try std.num.parse_u64(val)
-        if parsed is .Some(kb) {
-            let bytes = kb * 1024u64
+        if parsed is .Some(v) {
+            let u = ascii_lower(raw_unit.trim())
+            let mult: u64 = if u == "gb" { 1073741824u64 } else if u == "mb" { 1048576u64 } else { 1024u64 }
+            let bytes = v * mult
             return match op {
                 .GreaterThan => "$attr > $bytes"
                 .LessThan => "$attr < $bytes"
@@ -74,18 +114,21 @@ priv fn compile_single_attr(attr: str, field: CriterionField, op: RelOp, raw_val
         .GreaterThan => "$attr > \"$esc\""
         .LessThan => "$attr < \"$esc\""
         .WithinLastDays => "$attr == \"*$esc*\"cd"
+        .IsSet => "$attr == \"*\""
     }
 }
 
 pub fn compile_rule(rule: CriterionRule) -> str {
     if !rule.enabled { return "" }
-    let val = rule.value.trim()
-    if val.is_empty() { return "" }
+    if !(rule.op is .IsSet) {
+        let val = rule.value.trim()
+        if val.is_empty() { return "" }
+    }
 
     let attrs = rule.field.spotlight_attributes()
     let parts: Vec<str> = []
     for attr in attrs {
-        let c = compile_single_attr(attr, rule.field, rule.op, val)
+        let c = compile_single_attr(attr, rule.field, rule.op, rule.value, rule.unit)
         if !c.is_empty() {
             parts.push(move c)
         }

@@ -35,6 +35,8 @@ pub enum CriterionField {
     Extension
     Tag
     ModifiedDate
+    CreatedDate
+    LastOpenedDate
     FileSizeKb
     AnyAttribute
 }
@@ -42,13 +44,15 @@ pub enum CriterionField {
 pub fn CriterionField.label(v: CriterionField) -> str {
     match v {
         .Name => "Name"
-        .TextContent => "Content"
-        .Kind => "Kind"
-        .Extension => "Extension"
+        .TextContent => "Text Content"
+        .Kind => "Content Kind"
+        .Extension => "File Extension"
         .Tag => "Tag"
         .ModifiedDate => "Modified"
-        .FileSizeKb => "Size (KB)"
-        .AnyAttribute => "Any text"
+        .CreatedDate => "Created"
+        .LastOpenedDate => "Last Opened"
+        .FileSizeKb => "File Size"
+        .AnyAttribute => "Any Text"
     }
 }
 
@@ -59,9 +63,32 @@ pub fn CriterionField.next(v: CriterionField) -> CriterionField {
         .Kind => .Extension
         .Extension => .Tag
         .Tag => .ModifiedDate
-        .ModifiedDate => .FileSizeKb
+        .ModifiedDate => .CreatedDate
+        .CreatedDate => .LastOpenedDate
+        .LastOpenedDate => .FileSizeKb
         .FileSizeKb => .AnyAttribute
         .AnyAttribute => .Name
+    }
+}
+
+pub fn CriterionField.is_date(v: CriterionField) -> bool {
+    match v {
+        .ModifiedDate => true
+        .CreatedDate => true
+        .LastOpenedDate => true
+        _ => false
+    }
+}
+
+pub fn CriterionField.valid_ops(v: CriterionField) -> Vec<RelOp> {
+    match v {
+        .Kind => [.Is, .IsNot]
+        .ModifiedDate => [.WithinLastDays, .GreaterThan, .LessThan, .IsSet]
+        .CreatedDate => [.WithinLastDays, .GreaterThan, .LessThan, .IsSet]
+        .LastOpenedDate => [.WithinLastDays, .GreaterThan, .LessThan, .IsSet]
+        .FileSizeKb => [.GreaterThan, .LessThan, .Is]
+        .TextContent => [.Contains, .Is, .IsNot, .IsSet]
+        _ => [.Contains, .Is, .IsNot, .BeginsWith, .EndsWith, .IsSet]
     }
 }
 
@@ -73,6 +100,8 @@ pub fn CriterionField.spotlight_attributes(v: CriterionField) -> Vec<str> {
         .Extension => ["kMDItemFSName"]
         .Tag => ["kMDItemUserTags"]
         .ModifiedDate => ["kMDItemFSContentChangeDate"]
+        .CreatedDate => ["kMDItemFSCreationDate"]
+        .LastOpenedDate => ["kMDItemLastUsedDate"]
         .FileSizeKb => ["kMDItemFSSize"]
         .AnyAttribute => ["*"]
     }
@@ -88,12 +117,15 @@ pub enum RelOp {
     GreaterThan
     LessThan
     WithinLastDays
+    IsSet
 }
 
 pub fn CriterionField.placeholder(v: CriterionField) -> str {
     match v {
-        .ModifiedDate => "days"
-        .FileSizeKb => "KB"
+        .ModifiedDate => "7"
+        .CreatedDate => "7"
+        .LastOpenedDate => "7"
+        .FileSizeKb => "10"
         _ => ""
     }
 }
@@ -107,8 +139,22 @@ pub fn RelOp.label(v: RelOp) -> str {
         .EndsWith => "ends with"
         .GreaterThan => "is larger than"
         .LessThan => "is smaller than"
-        .WithinLastDays => "in the last (days)"
+        .WithinLastDays => "within last"
+        .IsSet => "is set"
     }
+}
+
+pub fn RelOp.label_for(v: RelOp, f: CriterionField) -> str {
+    if f.is_date() {
+        return match v {
+            .WithinLastDays => "within last"
+            .GreaterThan => "after"
+            .LessThan => "before"
+            .IsSet => "is set"
+            _ => v.label()
+        }
+    }
+    v.label()
 }
 
 pub fn RelOp.next(v: RelOp) -> RelOp {
@@ -120,7 +166,8 @@ pub fn RelOp.next(v: RelOp) -> RelOp {
         .EndsWith => .GreaterThan
         .GreaterThan => .LessThan
         .LessThan => .WithinLastDays
-        .WithinLastDays => .Contains
+        .WithinLastDays => .IsSet
+        .IsSet => .Contains
     }
 }
 
@@ -135,6 +182,7 @@ pub struct CriterionRule {
     pub field: CriterionField = .Name
     pub op: RelOp = .Contains
     pub value: str = ""
+    pub unit: str = ""
 }
 
 @derive(Eq, Show, std.Json)
