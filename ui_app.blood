@@ -733,7 +733,16 @@ pub fn reduce_pure(mut s: AppState, move msg: Msg) -> u8 {
         }
         .SetDefaultTemplate { idx } => {
             if idx < s.store.templates.len() {
-                s.store.default_template = s.store.templates[idx].name.clone()
+                let chosen = s.store.templates[idx].clone()
+                s.store.default_template = chosen.name.clone()
+                let reordered: Vec<SearchTemplate> = []
+                reordered.push(move chosen)
+                for i in 0..s.store.templates.len() {
+                    if i != idx {
+                        reordered.push(s.store.templates[i].clone())
+                    }
+                }
+                s.store.templates = move reordered
                 s.tpl_menu_idx = .None
                 s.status_notice = "Default search updated"
                 return 2u8
@@ -1594,7 +1603,12 @@ priv fn draw_sidebar_popover_overlay(s: AppState, p: Palette, mut v: ui.View<Msg
         overlay: true
     })
 
-    v.col("sb-pop-layer", ui.Box { w: .Fill, h: .Hug, align: .Start, style: st_wrap }) { mut v =>
+    let st_backdrop = v.style(ui.Style { bg: .Some(ui.Color.clear()), overlay: true })
+    v.stack("sb-pop-stack", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        v.col("sb-pop-bg", ui.Box { w: .Fill, h: .Fill, style: st_backdrop }) { mut v =>
+            v.on_click(Msg.CloseSidebarMenus)
+        }
+        v.col("sb-pop-layer", ui.Box { w: .Fill, h: .Hug, align: .Start, style: st_wrap }) { mut v =>
         if s.tpl_menu_idx is .Some(i) && i < s.store.templates.len() {
             let t = s.store.templates[i]
             let is_ren = if s.tpl_rename_idx is .Some(ri) { ri == i } else { false }
@@ -1665,6 +1679,7 @@ priv fn draw_sidebar_popover_overlay(s: AppState, p: Palette, mut v: ui.View<Msg
                 }
             }
         }
+    }
     }
 }
 
@@ -1841,14 +1856,33 @@ priv fn draw_sidebar(s: AppState, p: Palette, mut tip: str, mut v: ui.View<Msg>)
                     radius: 4.0
                     pad: ui.Insets.xy(4.0, 2.0)
                 })
+                let st_tpl_row = v.style(ui.Style {
+                    bg: .Some(p.sidebar)
+                    hover_bg: .Some(p.sidebar_hover)
+                    pressed_bg: .Some(p.sidebar_active)
+                    radius: 6.0
+                    pad: ui.Insets.xy(8.0, 6.0)
+                    animate: true
+                    transition: tr_layout()
+                })
+                let st_tpl_row_active = v.style(ui.Style {
+                    bg: .Some(p.sidebar_active)
+                    hover_bg: .Some(p.sidebar_active)
+                    pressed_bg: .Some(p.sidebar_active)
+                    radius: 6.0
+                    pad: ui.Insets.xy(8.0, 6.0)
+                    animate: true
+                    transition: tr_layout()
+                })
                 for i in 0..s.store.templates.len() {
                     let t = s.store.templates[i]
                     let is_act = s.active_title == t.name
                     let is_open = if s.tpl_menu_idx is .Some(mi) { mi == i } else { false }
-                    let row_st = if is_act || is_open { st_item_row_active } else { st_item_row }
+                    let row_st = if is_act || is_open { st_tpl_row_active } else { st_tpl_row }
                     let ic = template_icon_name(t.name)
                     let ic_col = template_icon_color(t.name, p)
-                    v.row("tpl-$i", ui.Box { w: .Fill, justify: .SpaceBetween, align: .Center, style: row_st }) { mut v =>
+                    let tkey = t.name.clone()
+                    v.row("tpl-$tkey", ui.Box { w: .Fill, justify: .SpaceBetween, align: .Center, style: row_st }) { mut v =>
                         v.on_click(Msg.ApplyTemplate { idx: i })
                         v.on_input { move ev =>
                             match ev.kind {
@@ -1856,14 +1890,14 @@ priv fn draw_sidebar(s: AppState, p: Palette, mut tip: str, mut v: ui.View<Msg>)
                                 _ => .Pass
                             }
                         }
-                        v.row("tpl-l-$i", ui.Box { w: .Hug, gap: 8.0, align: .Center }) { mut v =>
-                            v.system_symbol("tpl-ic-$i", ic, 14.0, 13.0, 1u8, .Color { color: ic_col })
-                            v.text("tpl-tx-$i", t.name, st_item_txt)
+                        v.row("tpl-l-$tkey", ui.Box { w: .Hug, gap: 8.0, align: .Center }) { mut v =>
+                            v.system_symbol("tpl-ic-$tkey", ic, 14.0, 13.0, 1u8, .Color { color: ic_col })
+                            v.text("tpl-tx-$tkey", t.name, st_item_txt)
                             if s.store.default_template == t.name {
-                                v.system_symbol("tpl-def-$i", "star.fill", 10.0, 9.5, 1u8, .Color { color: p.tint_amber })
+                                v.system_symbol("tpl-def-$tkey", "star.fill", 10.0, 9.5, 1u8, .Color { color: p.tint_amber })
                             }
                         }
-                        draw_icon_btn("tpl-m-$i", "ellipsis", p.muted_fg, "", st_dots, st_count_txt, Msg.ToggleTemplateMenu { idx: i }, mut v)
+                        draw_icon_btn("tpl-m-$tkey", "ellipsis", p.muted_fg, "", st_dots, st_count_txt, Msg.ToggleTemplateMenu { idx: i }, mut v)
                         if v.hover_within(v.last_id()) { tip = "Edit, rename, or delete template" }
                     }
                 }
@@ -2654,7 +2688,12 @@ priv fn draw_columns_menu_overlay(s: AppState, p: Palette, mut v: ui.View<Msg>) 
     let st_sep = v.style(ui.Style { bg: .Some(p.border), overlay: true })
 
     let all_kinds = all_column_kinds()
-    v.col("cols-menu-layer", ui.Box { w: .Fill, h: .Hug, align: .End, style: st_wrap }) { mut v =>
+    let st_cm_bg = v.style(ui.Style { bg: .Some(ui.Color.clear()), overlay: true })
+    v.stack("cols-menu-stack", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        v.col("cols-menu-bg", ui.Box { w: .Fill, h: .Fill, style: st_cm_bg }) { mut v =>
+            v.on_click(Msg.CloseColumnsMenu)
+        }
+        v.col("cols-menu-layer", ui.Box { w: .Fill, h: .Hug, align: .End, style: st_wrap }) { mut v =>
         v.col("cols-menu-card", ui.Box { w: .Fixed { pt: 224.0 }, gap: 2.0, style: st_card }) { mut v =>
             v.row("cm-reset", ui.Box { w: .Fill, justify: .SpaceBetween, align: .Center, style: st_reset }) { mut v =>
                 v.on_click(Msg.ResetColumns)
@@ -2695,6 +2734,7 @@ priv fn draw_columns_menu_overlay(s: AppState, p: Palette, mut v: ui.View<Msg>) 
                 }
             }
         }
+    }
     }
 }
 
