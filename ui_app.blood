@@ -3033,12 +3033,12 @@ priv fn draw_tab_bar(s: AppState, p: Palette, mut tip: str, mut v: ui.View<Msg>)
     // - Recessed chrome track (p.muted) gives unmistakable figure-ground contrast for the active tab (p.bg)
     // - Hover-reveal close button (×) on inactive tabs eliminates visual noise
     // - Dynamic search-query titles, middle-click to close, right-click to clone, drag to reorder
-    let st_bar = v.style(ui.Style { bg: .Some(p.muted), pad: ui.Insets { left: 80.0, top: 6.0, right: 12.0, bottom: 0.0, specified: true } })
+    let st_bar = v.style(ui.Style { bg: .Some(p.muted), pad: ui.Insets { left: 80.0, top: 0.0, right: 12.0, bottom: 0.0, specified: true } })
     let st_tab = v.style(ui.Style {
         bg: .Some(ui.Color.clear())
         hover_bg: .Some(p.sidebar_hover)
-        radius: 7.0
-        pad: ui.Insets { left: 10.0, top: 5.0, right: 8.0, bottom: 6.0, specified: true }
+        radius: 6.0
+        pad: ui.Insets.xy(10.0, 5.0)
         animate: true
         transition: tr_micro()
     })
@@ -3047,11 +3047,11 @@ priv fn draw_tab_bar(s: AppState, p: Palette, mut tip: str, mut v: ui.View<Msg>)
         hover_bg: .Some(p.bg)
         border: .Some(p.border)
         border_w: 1.0
-        radius: 8.0
-        pad: ui.Insets { left: 10.0, top: 5.0, right: 8.0, bottom: 6.0, specified: true }
-        shadow_blur: 6.0
+        radius: 6.0
+        pad: ui.Insets.xy(10.0, 5.0)
+        shadow_blur: 4.0
         shadow_dy: 1.0
-        shadow_alpha: 0.08
+        shadow_alpha: 0.07
         animate: true
         transition: tr_micro()
     })
@@ -3062,7 +3062,7 @@ priv fn draw_tab_bar(s: AppState, p: Palette, mut tip: str, mut v: ui.View<Msg>)
         hover_bg: .Some(p.sidebar_active)
         color: .Some(p.muted_fg)
         radius: 999.0
-        pad: ui.Insets.xy(4.5, 1.0)
+        pad: ui.Insets.xy(4.0, 1.0)
         font: font_section()
         animate: true
         transition: tr_micro()
@@ -3079,7 +3079,7 @@ priv fn draw_tab_bar(s: AppState, p: Palette, mut tip: str, mut v: ui.View<Msg>)
     let st_div = v.style(ui.Style { bg: .Some(p.border) })
     let st_clip = v.style(ui.Style { clip_children: true })
 
-    v.row("tab-bar", ui.Box { w: .Fill, h: .Fixed { pt: 38.0 }, gap: 2.0, align: .End, style: st_bar }) { mut v =>
+    v.row("tab-bar", ui.Box { w: .Fill, h: .Fixed { pt: 38.0 }, gap: 4.0, align: .Center, style: st_bar }) { mut v =>
         for ti in 0..s.tabs.len() {
             let tab = s.tabs[ti]
             let is_on = ti == s.active_tab_idx
@@ -3093,7 +3093,7 @@ priv fn draw_tab_bar(s: AppState, p: Palette, mut tip: str, mut v: ui.View<Msg>)
             let tab_key = "tab-${tab.id}"
             let tab_hovered = if s.hovered_tab is .Some(hi) { hi == ti } else { false }
             let show_x = s.tabs.len() > 1u64 && (is_on || tab_hovered)
-            v.row(tab_key, ui.Box { w: .Fill, min_w: 88.0, max_w: 164.0, justify: .SpaceBetween, align: .Center, gap: 6.0, style: if is_on { st_tab_on } else { st_tab } }) { mut v =>
+            v.row(tab_key, ui.Box { w: .Hug, min_w: 84.0, max_w: 168.0, justify: .SpaceBetween, align: .Center, gap: 6.0, style: if is_on { st_tab_on } else { st_tab } }) { mut v =>
                 v.on_click(Msg.SelectTab { idx: ti })
                 v.on_input { move ev =>
                     match ev.kind {
@@ -3112,7 +3112,7 @@ priv fn draw_tab_bar(s: AppState, p: Palette, mut tip: str, mut v: ui.View<Msg>)
                         .Start => .None
                     }
                 }
-                v.row("tab-l-${tab.id}", ui.Box { w: .Fill, gap: 6.0, align: .Center, style: st_clip }) { mut v =>
+                v.row("tab-l-${tab.id}", ui.Box { w: .Hug, max_w: 126.0, gap: 6.0, align: .Center, style: st_clip }) { mut v =>
                     v.system_symbol("tab-ic-${tab.id}", ic, 12.0, 11.5, if is_on { 1u8 } else { 0u8 }, .Color { color: ic_col })
                     v.text_box("tab-t-${tab.id}", tlabel, .Hug, .Fixed { pt: 16.0 }, if is_on { st_txt_on } else { st_txt })
                 }
@@ -3124,15 +3124,11 @@ priv fn draw_tab_bar(s: AppState, p: Palette, mut tip: str, mut v: ui.View<Msg>)
                 tip = if show_cnt { "$tlabel · $cnt files" } else { tlabel.clone() }
             }
             if ti + 1u64 < s.tabs.len() && !is_on && (ti + 1u64) != s.active_tab_idx {
-                v.col("tab-dw-${tab.id}", ui.Box { w: .Fixed { pt: 1.0 }, h: .Fixed { pt: 26.0 }, justify: .Center }) { mut v =>
-                    v.rect("tab-d-${tab.id}", ui.Box { w: .Fixed { pt: 1.0 }, h: .Fixed { pt: 14.0 }, style: st_div })
-                }
+                v.rect("tab-d-${tab.id}", ui.Box { w: .Fixed { pt: 1.0 }, h: .Fixed { pt: 14.0 }, style: st_div })
             }
         }
-        v.col("tab-add-w", ui.Box { w: .Hug, h: .Fixed { pt: 30.0 }, justify: .Center, pad: ui.Insets { left: 4.0, top: 0.0, right: 0.0, bottom: 2.0, specified: true } }) { mut v =>
-            draw_icon_btn("tab-add", "plus", p.muted_fg, "", st_add, st_txt, Msg.NewTab, mut v)
-            if v.hover_within(v.last_id()) { tip = "New tab (⌘T)" }
-        }
+        draw_icon_btn("tab-add", "plus", p.muted_fg, "", st_add, st_txt, Msg.NewTab, mut v)
+        if v.hover_within(v.last_id()) { tip = "New tab (⌘T)" }
     }
     draw_hline(p, "tab-sep", mut v)
 }
