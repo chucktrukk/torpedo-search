@@ -195,6 +195,10 @@ pub fn main() -> u8 {
                 }
 
                 let w = ui.Scene.open<Msg>(4096u64, 1280.0, 820.0)
+                let _ = install_folder_drop_target()
+                let init_sink = ui.dispatch_prepare(mut w)
+                init_sink.after(std.time.millis(120i64), Msg.PollDrop)
+                ui.dispatch_commit(mut w, move init_sink)
                 let (drv, pump) = ui.engine.RunDriver.begin(mut sh, mut w, 16u64)
                 let clean = false
                 defer { if !clean { drv.abort(mut w) } }

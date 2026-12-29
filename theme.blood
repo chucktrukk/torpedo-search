@@ -8,6 +8,7 @@ namespace torpedo_search;
 pub struct Palette {
     pub dark: bool
     pub bg: ui.Color
+    pub row_alt: ui.Color
     pub fg: ui.Color
     pub sidebar: ui.Color
     pub sidebar_hover: ui.Color
@@ -41,6 +42,7 @@ pub fn light_palette() -> Palette {
     Palette {
         dark: false
         bg: ui.Color.srgb(255u8, 255u8, 255u8, 1.0)
+        row_alt: ui.Color.srgb(249u8, 249u8, 251u8, 1.0)
         fg: ui.Color.srgb(23u8, 23u8, 23u8, 1.0)
         sidebar: ui.Color.srgb(250u8, 250u8, 250u8, 1.0)
         sidebar_hover: ui.Color.srgb(241u8, 241u8, 241u8, 1.0)
@@ -75,6 +77,7 @@ pub fn dark_palette() -> Palette {
     Palette {
         dark: true
         bg: ui.Color.srgb(20u8, 20u8, 20u8, 1.0)
+        row_alt: ui.Color.srgb(25u8, 25u8, 27u8, 1.0)
         fg: ui.Color.srgb(248u8, 248u8, 248u8, 1.0)
         sidebar: ui.Color.srgb(26u8, 26u8, 26u8, 1.0)
         sidebar_hover: ui.Color.srgb(38u8, 38u8, 38u8, 1.0)

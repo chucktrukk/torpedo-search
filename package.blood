@@ -9,10 +9,10 @@ Package {
         Dep { name: "ui.app", source: .Blood, allow_ffi: true }
     ]
     ffi: Ffi {
-        symbols: ["ts_mdquery_*", "ts_file_*", "ts_preview_*", "ts_pick_*", "ts_thumb_*", "ts_ai_*"]
+        symbols: ["ts_mdquery_*", "ts_file_*", "ts_preview_*", "ts_pick_*", "ts_thumb_*", "ts_ai_*", "ts_drop_*"]
         macos: Link {
             c_sources: ["c/mdquery_bridge.c"]
-            frameworks: ["CoreServices", "CoreGraphics", "ImageIO", "QuickLook"]
+            frameworks: ["CoreServices", "CoreGraphics", "ImageIO", "QuickLook", "AppKit"]
         }
     }
 }

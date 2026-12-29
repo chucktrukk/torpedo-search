@@ -16,6 +16,43 @@ pub extern service MdBridge {
     fn thumb_poll(gen: u64, mut out_rgba: [u8], mut meta: [u64]) -> u64 = "ts_thumb_poll"
     fn ai_start(prompt: [u8]) -> u64 = "ts_ai_start"
     fn ai_poll(gen: u64, mut out_buf: [u8], mut done: [u8]) -> u64 = "ts_ai_poll"
+    fn drop_install() -> u64 = "ts_drop_install"
+    fn drop_poll(last_rev: u64, mut out_paths: [u8], mut state_out: [u64]) -> u64 = "ts_drop_poll"
+}
+
+pub struct DropPoll {
+    pub hovering: bool
+    pub hover_y: u64
+    pub rev: u64
+    pub drop_y: u64
+    pub paths: Vec<str>
+}
+
+pub fn install_folder_drop_target() -> bool needs { MdBridge } {
+    MdBridge.drop_install() != 0u64
+}
+
+pub fn poll_folder_drop(last_rev: u64) -> DropPoll needs { MdBridge } {
+    let out_buf = Vec.filled<u8>(8192u64, 0u8)
+    let st = Vec.filled<u64>(4u64, 0u64)
+    let out_sl = out_buf.items.slice_mut(0u64, 8192u64)
+    let st_sl = st.items.slice_mut(0u64, 4u64)
+    let n = MdBridge.drop_poll(last_rev, mut out_sl, mut st_sl)
+    let paths: Vec<str> = []
+    if n > 0u64 {
+        let raw = std.text.from_utf8(out_buf.slice(0u64, n)) catch { _ => "" }
+        for line in raw.lines() {
+            let t = line.trim()
+            if !t.is_empty() { paths.push(move t) }
+        }
+    }
+    DropPoll {
+        hovering: st[0] != 0u64
+        hover_y: st[1]
+        rev: st[2]
+        drop_y: st[3]
+        paths: move paths
+    }
 }
 
 pub fn start_ai_search_async(user_query: str) -> u64 needs { MdBridge } {

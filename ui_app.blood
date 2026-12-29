@@ -75,6 +75,7 @@ pub enum Msg {
     PollSearch
     PollPreview
     PollThumb
+    PollDrop
     TogglePreviewPane
     SetPreviewTabVisual { visual: bool }
     QuickLookSelected
@@ -118,6 +119,9 @@ pub struct AppState {
     pub preview_visual_tab: bool = true
     pub preview_gen: u64 = 0u64
     pub thumb_gen: u64 = 0u64
+    pub drop_rev: u64 = 0u64
+    pub drop_hovering: bool = false
+    pub drop_hover_y: u64 = 0u64
     pub thumb_img_id: ui.ImageId = ui.ImageId.none()
     pub thumb_w: f32 = 0.0
     pub thumb_h: f32 = 0.0
@@ -906,6 +910,7 @@ pub fn reduce_pure(mut s: AppState, move msg: Msg) -> u8 {
         .PollSearch => 6u8
         .PollPreview => 7u8
         .PollThumb => 11u8
+        .PollDrop => 19u8
         .TogglePreviewPane => {
             s.show_preview_pane = !s.show_preview_pane
             0u8
@@ -1322,6 +1327,37 @@ pub fn handle_event(mut s: AppState, move msg: Msg, mut cmds: ui.Cmds<Msg>, mut 
             }
             copy_to_clipboard(std.text.join(parts, "\n"))
         }
+    } else if effect == 19u8 {
+        let dp = poll_folder_drop(s.drop_rev)
+        s.drop_hovering = dp.hovering
+        s.drop_hover_y = dp.hover_y
+        if dp.rev != s.drop_rev {
+            s.drop_rev = dp.rev
+            if !dp.paths.is_empty() {
+                let to_exclude = dp.drop_y >= 290u64
+                for raw_p in dp.paths {
+                    let meta = read_file_meta(raw_p)
+                    let folder_p = if meta.is_dir {
+                        raw_p.clone()
+                    } else {
+                        std.path.parent(raw_p) catch { _ => raw_p.clone() }
+                    }
+                    let short = shorten_home(folder_p, s.home_dir)
+                    if to_exclude {
+                        if !s.exclude_paths.contains(short) {
+                            s.exclude_paths.push(move short)
+                        }
+                    } else {
+                        if !s.search_scopes.contains(short) {
+                            s.search_scopes.push(move short)
+                        }
+                    }
+                }
+                s.status_notice = if to_exclude { "Excluded dropped folder" } else { "Added dropped folder" }
+                cmds.send(Msg.RunSearch)
+            }
+        }
+        cmds.after(std.time.millis(80i64), Msg.PollDrop)
     } else if effect == 4u8 {
         if s.selected_idx is .Some(i) && i < s.results.len() {
             open_in_default_app(s.results[i].path)
@@ -1355,8 +1391,65 @@ pub fn draw_app(s: AppState, mut v: ui.View<Msg>) {
         if s.tpl_menu_idx.is_some() || s.tc_edit_idx.is_some() {
             draw_sidebar_popover_overlay(s, p, mut v)
         }
+        if s.drop_hovering {
+            draw_drop_zones_overlay(s, p, mut v)
+        }
         if !hover_tip.is_empty() {
             draw_global_tooltip_overlay(hover_tip, p, mut v)
+        }
+    }
+}
+
+priv fn draw_drop_zones_overlay(s: AppState, p: Palette, mut v: ui.View<Msg>) {
+    let in_excl = s.drop_hover_y >= 290u64
+    let st_wrap = v.style(ui.Style {
+        pad: ui.Insets { left: s.sidebar_w + 24.0, top: 110.0, right: 24.0, bottom: 0.0, specified: true }
+        overlay: true
+    })
+    let st_in_card = v.style(ui.Style {
+        bg: .Some(if !in_excl { ui.Color.with_alpha(p.highlight_bg, 0.96) } else { ui.Color.with_alpha(p.bg, 0.94) })
+        border: .Some(p.tint_blue)
+        border_w: if !in_excl { 2.0 } else { 1.0 }
+        radius: 12.0
+        pad: ui.Insets.xy(20.0, 28.0)
+        shadow_blur: 18.0
+        shadow_dy: 6.0
+        shadow_alpha: 0.16
+        overlay: true
+        frost: 0.80
+        animate: true
+        fade_enter: true
+        transition: tr_overlay()
+    })
+    let st_ex_card = v.style(ui.Style {
+        bg: .Some(if in_excl { ui.Color.with_alpha(p.badge_excl_bg, 0.96) } else { ui.Color.with_alpha(p.bg, 0.94) })
+        border: .Some(p.tint_red)
+        border_w: if in_excl { 2.0 } else { 1.0 }
+        radius: 12.0
+        pad: ui.Insets.xy(20.0, 28.0)
+        shadow_blur: 18.0
+        shadow_dy: 6.0
+        shadow_alpha: 0.16
+        overlay: true
+        frost: 0.80
+        animate: true
+        fade_enter: true
+        transition: tr_overlay()
+    })
+    let st_in_txt = v.style(ui.Style { color: .Some(p.badge_incl_fg), font: font_title(), overlay: true })
+    let st_ex_txt = v.style(ui.Style { color: .Some(p.badge_excl_fg), font: font_title(), overlay: true })
+
+    v.col("drop-zones-layer", ui.Box { w: .Fill, h: .Hug, gap: 14.0, style: st_wrap }) { mut v =>
+        v.decorative()
+        v.row("drop-in-zone", ui.Box { w: .Fill, h: .Fixed { pt: 150.0 }, gap: 10.0, justify: .Center, align: .Center, style: st_in_card }) { mut v =>
+            v.decorative()
+            v.icon("dz-in-ic", "folder.fill.badge.plus", ui.Size { w: 24.0, h: 24.0 }, ui.IconSpec { kind: .Symbol, weight: 2u8, pt_size: 22.0, tint: .Color { color: p.tint_blue }, overlay: true })
+            v.text("dz-in-tx", "Drop folder to search", st_in_txt)
+        }
+        v.row("drop-ex-zone", ui.Box { w: .Fill, h: .Fixed { pt: 150.0 }, gap: 10.0, justify: .Center, align: .Center, style: st_ex_card }) { mut v =>
+            v.decorative()
+            v.icon("dz-ex-ic", "folder.fill.badge.minus", ui.Size { w: 24.0, h: 24.0 }, ui.IconSpec { kind: .Symbol, weight: 2u8, pt_size: 22.0, tint: .Color { color: p.tint_red }, overlay: true })
+            v.text("dz-ex-tx", "Drop folder to exclude", st_ex_txt)
         }
     }
 }
@@ -1388,7 +1481,7 @@ priv fn draw_global_tooltip_overlay(tip: str, p: Palette, mut v: ui.View<Msg>) {
     })
     v.col("global-tip-layer", ui.Box { w: .Fill, h: .Fill, justify: .End, align: .Center, style: st_wrap }) { mut v =>
         v.decorative()
-        v.row("global-tip-chip", ui.Box { w: .Hug, align: .Center, style: st_chip }) { mut v =>
+        v.row("global-tip-chip", ui.Box { w: .Hug, max_w: 540.0, align: .Center, style: st_chip }) { mut v =>
             v.decorative()
             v.text("global-tip-tx", tip, st_txt)
         }
@@ -2570,47 +2663,96 @@ priv fn draw_columns_menu_overlay(s: AppState, p: Palette, mut v: ui.View<Msg>) 
     }
 }
 
-priv fn draw_result_cell(item: SearchResult, col: TableColumn, home: str, p: Palette, key: str, mut v: ui.View<Msg>) {
+priv fn draw_result_cell(item: SearchResult, col: TableColumn, home: str, p: Palette, key: str, mut tip: str, mut v: ui.View<Msg>) {
+    let st_clip = v.style(ui.Style { clip_children: true })
     let st_name = v.style(ui.Style { color: .Some(p.fg), font: font_medium() })
     let st_val = v.style(ui.Style { color: .Some(p.muted_fg), font: font_small() })
     let st_mono = v.style(ui.Style { color: .Some(p.muted_fg), font: font_mono() })
     match col.kind {
         .Name => {
-            v.row(key, ui.Box { w: .Fill, gap: 9.0, align: .Center }) { mut v =>
+            v.row(key, ui.Box { w: .Fill, h: .Fixed { pt: 20.0 }, gap: 9.0, align: .Center, style: st_clip }) { mut v =>
                 draw_file_icon("$key-ic", item.path, 18.0, mut v)
-                v.text("$key-t", item.name, st_name)
+                v.text_box("$key-t", item.name, .Hug, .Fixed { pt: 18.0 }, st_name)
+            }
+            if v.hover_within(v.last_id()) && item.name.len() > 26u64 {
+                tip = item.name.clone()
             }
         }
         .Kind => {
             let k = if !item.kind.is_empty() { item.kind.clone() } else if !item.ext.is_empty() { item.ext.clone() } else { "File" }
-            v.col(key, ui.Box { w: .Fixed { pt: col.width } }) { mut v => v.text("$key-t", k, st_val) }
+            v.row(key, ui.Box { w: .Fixed { pt: col.width }, h: .Fixed { pt: 20.0 }, align: .Center, style: st_clip }) { mut v =>
+                v.text_box("$key-t", k, .Hug, .Fixed { pt: 18.0 }, st_val)
+            }
+            if v.hover_within(v.last_id()) && v.measure_text(k, font_small()) > col.width - 6.0 {
+                tip = move k
+            }
         }
         .DateModified => {
-            v.col(key, ui.Box { w: .Fixed { pt: col.width } }) { mut v => v.text("$key-t", item.modified, st_val) }
+            v.row(key, ui.Box { w: .Fixed { pt: col.width }, h: .Fixed { pt: 20.0 }, align: .Center, style: st_clip }) { mut v =>
+                v.text_box("$key-t", item.modified, .Hug, .Fixed { pt: 18.0 }, st_val)
+            }
+            if v.hover_within(v.last_id()) && v.measure_text(item.modified, font_small()) > col.width - 6.0 {
+                tip = item.modified.clone()
+            }
         }
         .DateCreated => {
-            v.col(key, ui.Box { w: .Fixed { pt: col.width } }) { mut v => v.text("$key-t", item.created, st_val) }
+            v.row(key, ui.Box { w: .Fixed { pt: col.width }, h: .Fixed { pt: 20.0 }, align: .Center, style: st_clip }) { mut v =>
+                v.text_box("$key-t", item.created, .Hug, .Fixed { pt: 18.0 }, st_val)
+            }
+            if v.hover_within(v.last_id()) && v.measure_text(item.created, font_small()) > col.width - 6.0 {
+                tip = item.created.clone()
+            }
         }
         .DateLastUsed => {
-            v.col(key, ui.Box { w: .Fixed { pt: col.width } }) { mut v => v.text("$key-t", item.last_used, st_val) }
+            v.row(key, ui.Box { w: .Fixed { pt: col.width }, h: .Fixed { pt: 20.0 }, align: .Center, style: st_clip }) { mut v =>
+                v.text_box("$key-t", item.last_used, .Hug, .Fixed { pt: 18.0 }, st_val)
+            }
+            if v.hover_within(v.last_id()) && v.measure_text(item.last_used, font_small()) > col.width - 6.0 {
+                tip = item.last_used.clone()
+            }
         }
         .FileSize => {
-            v.col(key, ui.Box { w: .Fixed { pt: col.width } }) { mut v => v.text("$key-t", format_size(item.size_bytes), st_val) }
+            let sz = format_size(item.size_bytes)
+            v.row(key, ui.Box { w: .Fixed { pt: col.width }, h: .Fixed { pt: 20.0 }, align: .Center, style: st_clip }) { mut v =>
+                v.text_box("$key-t", sz, .Hug, .Fixed { pt: 18.0 }, st_val)
+            }
+            if v.hover_within(v.last_id()) && v.measure_text(sz, font_small()) > col.width - 6.0 {
+                tip = move sz
+            }
         }
         .ParentFolder => {
-            v.col(key, ui.Box { w: .Fixed { pt: col.width } }) { mut v => v.text("$key-t", human_folder_label(item.parent_dir), st_val) }
+            let pf = human_folder_label(item.parent_dir)
+            v.row(key, ui.Box { w: .Fixed { pt: col.width }, h: .Fixed { pt: 20.0 }, align: .Center, style: st_clip }) { mut v =>
+                v.text_box("$key-t", pf, .Hug, .Fixed { pt: 18.0 }, st_val)
+            }
+            if v.hover_within(v.last_id()) {
+                tip = item.parent_dir.clone()
+            }
         }
         .FilePath => {
-            v.col(key, ui.Box { w: .Fixed { pt: col.width } }) { mut v => v.text("$key-t", shorten_home(item.parent_dir, home), st_mono) }
+            let sp = shorten_home(item.parent_dir, home)
+            v.row(key, ui.Box { w: .Fixed { pt: col.width }, h: .Fixed { pt: 20.0 }, align: .Center, style: st_clip }) { mut v =>
+                v.text_box("$key-t", sp, .Hug, .Fixed { pt: 18.0 }, st_mono)
+            }
+            if v.hover_within(v.last_id()) && v.measure_text(sp, font_mono()) > col.width - 6.0 {
+                tip = item.parent_dir.clone()
+            }
         }
         .FileExtension => {
             let ext_lbl = if item.ext.is_empty() { "—" } else { item.ext.clone() }
             let st_ec = v.style(ui.Style { color: .Some(ext_tint_color(item.ext, p)), font: font_section() })
-            v.col(key, ui.Box { w: .Fixed { pt: col.width } }) { mut v => v.text("$key-t", ext_lbl, st_ec) }
+            v.row(key, ui.Box { w: .Fixed { pt: col.width }, h: .Fixed { pt: 20.0 }, align: .Center, style: st_clip }) { mut v =>
+                v.text_box("$key-t", ext_lbl, .Hug, .Fixed { pt: 18.0 }, st_ec)
+            }
         }
         .Tags => {
             let tstr = std.text.join(item.tags, ", ")
-            v.col(key, ui.Box { w: .Fixed { pt: col.width } }) { mut v => v.text("$key-t", tstr, st_val) }
+            v.row(key, ui.Box { w: .Fixed { pt: col.width }, h: .Fixed { pt: 20.0 }, align: .Center, style: st_clip }) { mut v =>
+                v.text_box("$key-t", tstr, .Hug, .Fixed { pt: 18.0 }, st_val)
+            }
+            if v.hover_within(v.last_id()) && v.measure_text(tstr, font_small()) > col.width - 6.0 {
+                tip = move tstr
+            }
         }
     }
 }
@@ -2623,8 +2765,9 @@ priv fn draw_results_area(s: AppState, p: Palette, mut tip: str, mut v: ui.View<
     let st_primary = v.style(style_btn_primary(p))
     let st_th_row = v.style(ui.Style { bg: .Some(p.sidebar), pad: ui.Insets.xy(20.0, 7.0) })
     let st_th = v.style(ui.Style { color: .Some(p.muted_fg), font: font_section() })
-    let st_row = v.style(ui.Style { bg: .Some(p.bg), hover_bg: .Some(p.accent_hover), pad: ui.Insets.xy(20.0, 8.0), animate: true, transition: tr_micro() })
-    let st_row_sel = v.style(ui.Style { bg: .Some(p.highlight_bg), hover_bg: .Some(p.highlight_bg), pad: ui.Insets.xy(20.0, 8.0), animate: true, transition: tr_micro() })
+    let st_row = v.style(ui.Style { bg: .Some(p.bg), hover_bg: .Some(p.accent_hover), pad: ui.Insets.xy(20.0, 7.0), animate: true, transition: tr_micro() })
+    let st_row_alt = v.style(ui.Style { bg: .Some(p.row_alt), hover_bg: .Some(p.accent_hover), pad: ui.Insets.xy(20.0, 7.0), animate: true, transition: tr_micro() })
+    let st_row_sel = v.style(ui.Style { bg: .Some(p.highlight_bg), hover_bg: .Some(p.highlight_bg), pad: ui.Insets.xy(20.0, 7.0), animate: true, transition: tr_micro() })
     let st_name = v.style(ui.Style { color: .Some(p.fg), font: font_medium() })
     let st_path = v.style(ui.Style { color: .Some(p.muted_fg), font: font_mono() })
     let st_ext = v.style(ui.Style { color: .Some(p.muted_fg), font: font_section() })
@@ -2681,6 +2824,7 @@ priv fn draw_results_area(s: AppState, p: Palette, mut tip: str, mut v: ui.View<
     })
     let st_menu_del_txt = v.style(ui.Style { color: .Some(p.badge_excl_fg), font: font_small_medium() })
     let st_row_dots = v.style(style_btn_ghost(p, p.bg))
+    let st_row_dots_alt = v.style(style_btn_ghost(p, p.row_alt))
     let st_row_dots_sel = v.style(style_btn_ghost(p, p.highlight_bg))
 
     let st_th_cell = v.style(ui.Style {
@@ -2767,10 +2911,13 @@ priv fn draw_results_area(s: AppState, p: Palette, mut tip: str, mut v: ui.View<
             let item = s.results[i]
             let is_sel = if s.selected_idx is .Some(si) { si == i } else { false }
             let is_menu = if s.row_menu_idx is .Some(mi) { mi == i } else { false }
-            let row_st = if is_sel { st_row_sel } else { st_row }
+            let is_alt = (i % 2u64) == 1u64
+            let row_st = if is_sel { st_row_sel } else if is_alt { st_row_alt } else { st_row }
+            let dots_st = if is_sel { st_row_dots_sel } else if is_alt { st_row_dots_alt } else { st_row_dots }
             let kind_lbl = if item.ext.is_empty() { "file" } else { item.ext.clone() }
             let ext_col = ext_tint_color(item.ext, p)
             let st_ext_col = v.style(ui.Style { color: .Some(ext_col), font: font_section() })
+            let st_clip_cell = v.style(ui.Style { clip_children: true })
             if s.filters_on_left {
                 v.row("res-$i", ui.Box { gap: 10.0, align: .Center, style: row_st }) { mut v =>
                     v.on_click(Msg.SelectResult { idx: i })
@@ -2781,12 +2928,15 @@ priv fn draw_results_area(s: AppState, p: Palette, mut tip: str, mut v: ui.View<
                         }
                     }
                     draw_file_icon("ric-$i", item.path, 18.0, mut v)
-                    v.col("rc1-$i", ui.Box { w: .Fill, gap: 2.0 }) { mut v =>
-                        v.text("rn-$i", item.name, st_name)
-                        v.text("rp-$i", if !item.modified.is_empty() { item.modified.clone() } else { human_folder_label(item.parent_dir) }, st_path)
+                    v.col("rc1-$i", ui.Box { w: .Fill, gap: 2.0, style: st_clip_cell }) { mut v =>
+                        v.text_box("rn-$i", item.name, .Hug, .Fixed { pt: 18.0 }, st_name)
+                        v.text_box("rp-$i", if !item.modified.is_empty() { item.modified.clone() } else { human_folder_label(item.parent_dir) }, .Hug, .Fixed { pt: 15.0 }, st_path)
+                    }
+                    if v.hover_within(v.last_id()) && item.name.len() > 22u64 {
+                        tip = item.name.clone()
                     }
                     v.col("rc3-$i", ui.Box { w: .Fixed { pt: 40.0 } }) { mut v => v.text("re-$i", kind_lbl, st_ext_col) }
-                    draw_icon_btn("rmenu-$i", "ellipsis", p.muted_fg, "", if is_sel { st_row_dots_sel } else { st_row_dots }, st_th, Msg.ToggleRowMenu { idx: i }, mut v)
+                    draw_icon_btn("rmenu-$i", "ellipsis", p.muted_fg, "", dots_st, st_th, Msg.ToggleRowMenu { idx: i }, mut v)
                 }
             } else {
                 v.row("res-$i", ui.Box { gap: 11.0, align: .Center, style: row_st }) { mut v =>
@@ -2798,9 +2948,9 @@ priv fn draw_results_area(s: AppState, p: Palette, mut tip: str, mut v: ui.View<
                         }
                     }
                     for ci in 0..s.columns.len() {
-                        draw_result_cell(item, s.columns[ci], s.home_dir, p, "rc-$i-$ci", mut v)
+                        draw_result_cell(item, s.columns[ci], s.home_dir, p, "rc-$i-$ci", mut tip, mut v)
                     }
-                    draw_icon_btn("rmenu-$i", "ellipsis", p.muted_fg, "", if is_sel { st_row_dots_sel } else { st_row_dots }, st_th, Msg.ToggleRowMenu { idx: i }, mut v)
+                    draw_icon_btn("rmenu-$i", "ellipsis", p.muted_fg, "", dots_st, st_th, Msg.ToggleRowMenu { idx: i }, mut v)
                 }
             }
             if is_menu {

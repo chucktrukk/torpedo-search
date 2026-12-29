@@ -7,6 +7,8 @@
 #include <ImageIO/ImageIO.h>
 #include <QuickLook/QuickLook.h>
 #include <dispatch/dispatch.h>
+#include <objc/message.h>
+#include <objc/runtime.h>
 #include <pthread.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -1089,5 +1091,168 @@ uint64_t ts_ai_poll(uint64_t gen, uint8_t *out_buf, size_t out_cap, uint8_t *don
         memcpy(out_buf, g_ai.output, copied);
     }
     pthread_mutex_unlock(&g_ai.mu);
+    return copied;
+}
+
+
+// ---------- NATIVE MACOS FINDER DRAG-AND-DROP BRIDGE (AppKit NSDraggingDestination) ----------
+
+typedef struct {
+    pthread_mutex_t mu;
+    int installed;
+    int hovering;
+    double hover_x;
+    double hover_y;
+    uint64_t rev;
+    double drop_x;
+    double drop_y;
+    char paths[8192];
+} DropHub;
+
+static DropHub g_drop = {
+    .mu = PTHREAD_MUTEX_INITIALIZER,
+    .installed = 0,
+    .hovering = 0,
+    .hover_x = 0.0,
+    .hover_y = 0.0,
+    .rev = 0,
+    .drop_x = 0.0,
+    .drop_y = 0.0,
+    .paths = {0},
+};
+
+static id objc_str(const char *s) {
+    Class cls = objc_getClass("NSString");
+    return ((id (*)(id, SEL, const char *))objc_msgSend)((id)cls, sel_registerName("stringWithUTF8String:"), s);
+}
+
+static void update_drag_pos(id view, id sender, int hovering) {
+    CGPoint loc = ((CGPoint (*)(id, SEL))objc_msgSend)(sender, sel_registerName("draggingLocation"));
+    CGRect bounds = ((CGRect (*)(id, SEL))objc_msgSend)(view, sel_registerName("bounds"));
+    double top_y = (double)bounds.size.height - (double)loc.y;
+    pthread_mutex_lock(&g_drop.mu);
+    g_drop.hovering = hovering;
+    g_drop.hover_x = (double)loc.x;
+    g_drop.hover_y = top_y;
+    pthread_mutex_unlock(&g_drop.mu);
+}
+
+static unsigned long ts_dragging_entered(id self_v, SEL _cmd, id sender) {
+    (void)_cmd;
+    update_drag_pos(self_v, sender, 1);
+    return 1; // NSDragOperationCopy
+}
+
+static unsigned long ts_dragging_updated(id self_v, SEL _cmd, id sender) {
+    (void)_cmd;
+    update_drag_pos(self_v, sender, 1);
+    return 1; // NSDragOperationCopy
+}
+
+static void ts_dragging_exited(id self_v, SEL _cmd, id sender) {
+    (void)self_v; (void)_cmd; (void)sender;
+    pthread_mutex_lock(&g_drop.mu);
+    g_drop.hovering = 0;
+    pthread_mutex_unlock(&g_drop.mu);
+}
+
+static BOOL ts_perform_drag(id self_v, SEL _cmd, id sender) {
+    (void)_cmd;
+    CGPoint loc = ((CGPoint (*)(id, SEL))objc_msgSend)(sender, sel_registerName("draggingLocation"));
+    CGRect bounds = ((CGRect (*)(id, SEL))objc_msgSend)(self_v, sel_registerName("bounds"));
+    double top_y = (double)bounds.size.height - (double)loc.y;
+
+    id pb = ((id (*)(id, SEL))objc_msgSend)(sender, sel_registerName("draggingPasteboard"));
+    id files = ((id (*)(id, SEL, id))objc_msgSend)(pb, sel_registerName("propertyListForType:"), objc_str("NSFilenamesPboardType"));
+
+    char buf[8192];
+    size_t len = 0;
+    buf[0] = '\0';
+
+    if (files) {
+        unsigned long count = ((unsigned long (*)(id, SEL))objc_msgSend)(files, sel_registerName("count"));
+        for (unsigned long i = 0; i < count && i < 32; i++) {
+            id item = ((id (*)(id, SEL, unsigned long))objc_msgSend)(files, sel_registerName("objectAtIndex:"), i);
+            const char *utf8 = ((const char *(*)(id, SEL))objc_msgSend)(item, sel_registerName("UTF8String"));
+            if (utf8 && utf8[0] != '\0') {
+                size_t sl = strlen(utf8);
+                if (len + sl + 2 < sizeof(buf)) {
+                    memcpy(buf + len, utf8, sl);
+                    len += sl;
+                    buf[len++] = '\n';
+                }
+            }
+        }
+        buf[len] = '\0';
+    }
+
+    pthread_mutex_lock(&g_drop.mu);
+    g_drop.hovering = 0;
+    if (len > 0) {
+        memcpy(g_drop.paths, buf, len + 1);
+        g_drop.drop_x = (double)loc.x;
+        g_drop.drop_y = top_y;
+        g_drop.rev++;
+    }
+    pthread_mutex_unlock(&g_drop.mu);
+    return len > 0 ? 1 : 0;
+}
+
+uint64_t ts_drop_install(void) {
+    pthread_mutex_lock(&g_drop.mu);
+    if (g_drop.installed) {
+        pthread_mutex_unlock(&g_drop.mu);
+        return 1;
+    }
+    pthread_mutex_unlock(&g_drop.mu);
+
+    Class nsapp_cls = objc_getClass("NSApplication");
+    if (!nsapp_cls) return 0;
+    id app = ((id (*)(id, SEL))objc_msgSend)((id)nsapp_cls, sel_registerName("sharedApplication"));
+    if (!app) return 0;
+
+    id wins = ((id (*)(id, SEL))objc_msgSend)(app, sel_registerName("windows"));
+    if (!wins) return 0;
+    unsigned long wc = ((unsigned long (*)(id, SEL))objc_msgSend)(wins, sel_registerName("count"));
+    if (wc == 0) return 0;
+
+    id win = ((id (*)(id, SEL, unsigned long))objc_msgSend)(wins, sel_registerName("objectAtIndex:"), 0);
+    if (!win) return 0;
+    id view = ((id (*)(id, SEL))objc_msgSend)(win, sel_registerName("contentView"));
+    if (!view) return 0;
+
+    Class vcls = object_getClass(view);
+    class_replaceMethod(vcls, sel_registerName("draggingEntered:"), (IMP)ts_dragging_entered, "Q@:@");
+    class_replaceMethod(vcls, sel_registerName("draggingUpdated:"), (IMP)ts_dragging_updated, "Q@:@");
+    class_replaceMethod(vcls, sel_registerName("draggingExited:"), (IMP)ts_dragging_exited, "v@:@");
+    class_replaceMethod(vcls, sel_registerName("performDragOperation:"), (IMP)ts_perform_drag, "B@:@");
+
+    Class arr_cls = objc_getClass("NSArray");
+    id file_type = objc_str("public.file-url");
+    id types = ((id (*)(id, SEL, id))objc_msgSend)((id)arr_cls, sel_registerName("arrayWithObject:"), file_type);
+    ((void (*)(id, SEL, id))objc_msgSend)(view, sel_registerName("registerForDraggedTypes:"), types);
+
+    pthread_mutex_lock(&g_drop.mu);
+    g_drop.installed = 1;
+    pthread_mutex_unlock(&g_drop.mu);
+    return 1;
+}
+
+// state_out[0] = hovering (0/1), state_out[1] = hover_y_px, state_out[2] = rev, state_out[3] = drop_y_px
+uint64_t ts_drop_poll(uint64_t last_rev, uint8_t *out_paths, size_t out_cap, uint64_t *state_out, size_t state_len) {
+    uint64_t copied = 0;
+    pthread_mutex_lock(&g_drop.mu);
+    if (state_len >= 4) {
+        state_out[0] = (uint64_t)g_drop.hovering;
+        state_out[1] = g_drop.hover_y > 0.0 ? (uint64_t)g_drop.hover_y : 0;
+        state_out[2] = g_drop.rev;
+        state_out[3] = g_drop.drop_y > 0.0 ? (uint64_t)g_drop.drop_y : 0;
+    }
+    if (g_drop.rev != last_rev && g_drop.paths[0] != '\0' && out_paths && out_cap > 0) {
+        size_t l = strlen(g_drop.paths);
+        copied = l < out_cap ? l : out_cap;
+        memcpy(out_paths, g_drop.paths, copied);
+    }
+    pthread_mutex_unlock(&g_drop.mu);
     return copied;
 }
