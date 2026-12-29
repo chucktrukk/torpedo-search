@@ -1133,7 +1133,7 @@ pub fn reduce_pure(mut s: AppState, move msg: Msg) -> u8 {
                 }
             }
             recompute_query_preview(mut s)
-            0u8
+            1u8
         }
         .PickScopeFolder => {
             s.picker_is_exclude = false
@@ -1734,7 +1734,7 @@ pub fn reduce_pure(mut s: AppState, move msg: Msg) -> u8 {
             s.open_dropdown = .None
             s.dropdown_query = ""
             recompute_query_preview(mut s)
-            0u8
+            1u8
         }
         .PickRuleValue { group_id, rule_id, value } => {
             if group_id == s.root_group.id {
@@ -1935,17 +1935,15 @@ pub fn handle_event(mut s: AppState, move msg: Msg, mut cmds: ui.Cmds<Msg>, mut 
         s.thumb_w = 0.0
         s.thumb_h = 0.0
         s.row_menu_idx = .None
-        if s.compiled_query.is_empty() {
-            MdBridge.stop()
-            s.searching = false
-            s.search_gen = 0u64
-            s.results = []
-            return
+        let effective_q = if s.compiled_query.is_empty() {
+            "kMDItemFSName == \"*\""
+        } else {
+            s.compiled_query.clone()
         }
         s.searching = true
         s.search_rev = 0u64
         sync_extra_columns_mask(s.columns)
-        s.search_gen = start_spotlight_async(s.compiled_query, s.search_scopes, s.home_dir, 400u64)
+        s.search_gen = start_spotlight_async(effective_q, s.search_scopes, s.home_dir, 400u64)
         cmds.after(std.time.millis(25i64), Msg.PollSearch)
     } else if effect == 6u8 {
         if !s.searching || s.search_gen == 0u64 { return }
@@ -3454,6 +3452,8 @@ priv fn draw_quick_search_bar(s: AppState, p: Palette, mut v: ui.View<Msg>) {
     let st_field = v.style(style_field_inner(p))
     let st_raw = v.style(ui.Style { bg: .Some(p.surface_subtle), border: .Some(p.border), border_w: 1.0, color: .Some(p.muted_fg), radius: 6.0, pad: ui.Insets.xy(10.0, 7.0), font: font_mono() })
 
+    let st_go = v.style(style_btn_ghost(p, p.bg))
+    let st_go_txt = v.style(ui.Style { color: .Some(p.muted_fg), font: font_small() })
     v.col("quick-wrap", ui.Box { gap: 8.0, style: st_wrap }) { mut v =>
         v.row("quick-box", ui.Box { w: .Fill, gap: 6.0, align: .Center, style: st_search_box }) { mut v =>
             v.system_symbol("quick-ic", "magnifyingglass", 14.0, 13.0, 1u8, .Color { color: p.muted_fg })
@@ -3464,6 +3464,7 @@ priv fn draw_quick_search_bar(s: AppState, p: Palette, mut v: ui.View<Msg>) {
                 ui.FieldSpec { h: .Fixed { pt: 32.0 }, style: st_field },
             ) { move val => Msg.SetQuickQuery { value: move val } }
             v.on_key(ui.KeyIn.Enter, ui.Mods {}, Msg.RunSearch)
+            draw_icon_btn("quick-go", "return", p.muted_fg, "", st_go, st_go_txt, Msg.RunSearch, mut v)
         }
 
         if s.show_raw_query {
@@ -4455,14 +4456,13 @@ priv fn draw_results_area(s: AppState, p: Palette, mut tip: str, mut v: ui.View<
         return
     }
 
-    if s.results.is_empty() {
-        v.col("empty-none", ui.Box { w: .Fill, h: .Fill, gap: 10.0, align: .Center, justify: .Center, style: st_empty_wrap }) { mut v =>
-            v.text("en-title", "No matching files", st_empty_title)
-        }
-        return
-    }
-
     if s.grid_view {
+        if s.results.is_empty() {
+            v.col("empty-none", ui.Box { w: .Fill, h: .Fill, gap: 10.0, align: .Center, justify: .Center, style: st_empty_wrap }) { mut v =>
+                v.text("en-title", "No matching files", st_empty_title)
+            }
+            return
+        }
         let st_grid_scroll = v.style(ui.Style { pad: ui.Insets.all(14.0), scroll_fade_top: 14u8, overscroll: .Stretch })
         let st_card = v.style(ui.Style {
             bg: .Some(p.bg)
@@ -4705,6 +4705,18 @@ priv fn draw_results_area(s: AppState, p: Palette, mut tip: str, mut v: ui.View<
                 }
             }
             draw_hline(p, "rsep-$i", mut v)
+        }
+        // Fill remaining table height with continuous macOS Finder/HoudahSpot zebra stripes even with 0 or few results
+        let st_fill_even = v.style(ui.Style { bg: .Some(p.bg) })
+        let st_fill_odd = v.style(ui.Style { bg: .Some(p.row_alt) })
+        let pad_target: u64 = 24u64
+        if s.results.len() < pad_target {
+            for fi in s.results.len()..pad_target {
+                let is_alt = (fi % 2u64) == 1u64
+                v.row("rfill-$fi", ui.Box { w: .Fill, h: .Fixed { pt: 34.0 }, style: if is_alt { st_fill_odd } else { st_fill_even } }) { mut v =>
+                    v.decorative()
+                }
+            }
         }
     }
 
