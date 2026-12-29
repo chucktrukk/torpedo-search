@@ -2,7 +2,7 @@
 
 Date: 28 December 2026
 Target: `torpedo-search` (Blood 0.0.25, native macOS arm64 Metal GUI via `pkg/ui` + `pkg/ui/app`)
-Design system: `charlie-neutral-design` (shadcn neutral light and dark tokens, Attio layout, Uber contrast), `product-ui-craft`, and `zero-narrative-ui`
+Design system: neutral light and dark tokens, high-contrast ink hierarchy, and quiet chrome
 
 ## Architecture overview
 
@@ -13,7 +13,7 @@ Torpedo Search is a native macOS file search app written in Blood. It implements
 - `query.blood`: criteria tree compiler (`All`/`Any`/`None` groups, De Morgan negation for multi-attribute fields, Spotlight relational operators) + path exclusion matcher where explicit inner search scopes override outer exclusions + post-query `regex` / string filter engine.
 - `spotlight.blood`: macOS Spotlight execution (`mdfind -0` with scopes and combined query string), file metadata lookup (`mdls` / `stat`), and text preview extraction (`mdimport -t -d3` with plain-text fast path and match range finder).
 - `storage.blood`: JSON persistence for saved templates, saved searches, and saved tag sets under `~/.config/torpedo-search/` (with built-in starter templates such as Recent Files, PDFs, Markdown Notes, Tagged Files, Large Videos).
-- `theme.blood`: Attio / `charlie-neutral-design` light and dark palette tokens (`oklch` converted to linear sRGB for `ui.Color`), typography sizes, spacing, border hairlines, and reusable styles.
+- `theme.blood`: neutral light and dark palette tokens (`oklch` converted to linear sRGB for `ui.Color`), typography sizes, spacing, border hairlines, and reusable styles.
 - `ui_app.blood` + `main.blood`: native Metal GPU desktop window (`ui.app.run`) featuring:
   - collapsible Attio left rail: workspace header (`Torpedo Search`), quick saved templates, and saved tag sets + tag cloud filter
   - top header and quick search bar with live parsed token preview, theme toggle (Light / Dark), and `Search` primary button

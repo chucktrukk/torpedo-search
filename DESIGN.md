@@ -1,6 +1,6 @@
-# Torpedo Search Design System
+# Torpedo Search design system
 
-Grounded in Charlie's Neutral Design (`charlie-neutral-design`: Attio layout, Uber contrast, shadcn neutral tokens), `product-ui-craft`, `impeccable` (Operate mode), and `zero-narrative-ui`.
+Built on a neutral light and dark palette, high-contrast typography, quiet chrome, and progressive disclosure.
 
 ## Layout & Spacing Grid (4pt base)
 

@@ -1,7 +1,7 @@
 namespace torpedo_search;
 
 // Torpedo Search native Metal UI (pkg/ui + pkg/ui/app).
-// Attio layout + Uber contrast + shadcn neutral tokens + progressive disclosure.
+// Three-pane layout with neutral light/dark tokens and progressive disclosure.
 
 @derive(Copy, Eq, Show)
 pub enum DropdownTarget {
@@ -2259,7 +2259,7 @@ pub fn handle_event(mut s: AppState, move msg: Msg, mut cmds: ui.Cmds<Msg>, mut 
     }
 }
 
-// ---------- VIEW RENDERING (Attio layout + charlie-neutral-design) ----------
+// ---------- VIEW RENDERING (Neutral light/dark 3-pane layout) ----------
 
 pub fn draw_app(s: AppState, mut v: ui.View<Msg>) {
     let p = palette_for(s.dark)
@@ -4940,7 +4940,7 @@ priv fn draw_preview_pane(s: AppState, p: Palette, mut tip: str, mut v: ui.View<
                 }
 
                 if s.preview is .Some(pv) {
-                    // Attio headline stat strip (Size, Pages/Dimensions/Duration)
+                    // Headline stat strip (Size, Pages/Dimensions/Duration)
                     if !pv.meta.is_dir {
                         let st_stat_card = v.style(ui.Style {
                             bg: .Some(p.bg)
@@ -4989,7 +4989,7 @@ priv fn draw_preview_pane(s: AppState, p: Palette, mut tip: str, mut v: ui.View<
                         }
                     }
 
-                    // Attio record-facts metadata grid with icons
+                    // Record-facts metadata grid with icons
                     v.col("pv-facts", ui.Box { gap: 2.0 }) { mut v =>
                         let kind_val = if !pv.meta.kind.is_empty() { pv.meta.kind.clone() } else if !item.ext.is_empty() { item.ext.clone() } else { "File" }
                         draw_fact_row("pf-kind", "doc", "Kind", kind_val, p, mut v)

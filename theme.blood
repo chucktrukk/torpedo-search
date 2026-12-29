@@ -1,6 +1,6 @@
 namespace torpedo_search;
 
-// Attio layout + Uber contrast + shadcn neutral tokens (charlie-neutral-design).
+// Neutral light and dark design tokens with high-contrast ink hierarchy.
 // Every button style sets an explicit `bg: .Some(...)` so host dark/light defaults
 // never paint unexpected black rectangles behind ghost or sidebar controls.
 

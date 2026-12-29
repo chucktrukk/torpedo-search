@@ -49,13 +49,13 @@ test "criteria tree compiles nested AND / OR / NONE and De Morgan negation" {
 }
 
 test "path exclusion honors HoudahSpot inner-scope override rule" {
-    let scopes: Vec<str> = ["/Users/charlie", "/Users/charlie/Library/Application Support/Keep"]
-    let excludes: Vec<str> = ["/Users/charlie/Library"]
+    let scopes: Vec<str> = ["/Users/alex", "/Users/alex/Library/Application Support/Keep"]
+    let excludes: Vec<str> = ["/Users/alex/Library"]
 
-    assert(!is_path_excluded("/Users/charlie/Documents/a.md", excludes, scopes))
-    assert(is_path_excluded("/Users/charlie/Library/Caches/b.dat", excludes, scopes))
+    assert(!is_path_excluded("/Users/alex/Documents/a.md", excludes, scopes))
+    assert(is_path_excluded("/Users/alex/Library/Caches/b.dat", excludes, scopes))
     // Explicit inner scope overrides outer exclusion
-    assert(!is_path_excluded("/Users/charlie/Library/Application Support/Keep/c.json", excludes, scopes))
+    assert(!is_path_excluded("/Users/alex/Library/Application Support/Keep/c.json", excludes, scopes))
 }
 
 test "post-query filter supports text and regex include/exclude" {
