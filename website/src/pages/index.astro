@@ -1,5 +1,5 @@
 ---
-import "@fontsource-variable/inter";
+import "@fontsource-variable/alexandria";
 import "@fontsource-variable/martian-mono";
 import "../styles/global.css";
 import Sponsor from "../components/Sponsor.astro";
@@ -52,8 +52,11 @@ Find: [describe the files you want]`;
 
       <section class="hero">
         <div>
-          <p class="eyebrow">Free MIT app &amp; CLI for macOS</p>
-          <h1>Find any file on your Mac in <span class="marker-accent">30 milliseconds</span>.</h1>
+          <p class="eyebrow">
+            <span class="rec-dot" aria-hidden="true"></span>
+            Free MIT app &amp; CLI for macOS
+          </p>
+          <h1>Find any file on your Mac in 30 milliseconds.</h1>
           <p class="lead">
             Torpedo Search puts a fast visual AND/OR criteria builder, live inline previews and a JSON-first CLI on top of macOS Spotlight. Built in Blood with zero third-party runtime dependencies.
           </p>
@@ -67,29 +70,35 @@ Find: [describe the files you want]`;
             <a class="btn btn-secondary" href={repoUrl}>View source on GitHub</a>
           </div>
           <p class="meta-note">
-            Universal Binary for Apple Silicon and Intel Macs. Requires macOS 14 or later. MIT licensed.
+            Universal Binary for Apple Silicon and Intel Macs (4.9 MB). Requires macOS 14 or later. MIT licensed.
           </p>
         </div>
 
         <div class="hero-icon-card">
-          <img
-            class="hero-icon"
-            src={iconSrc}
-            alt="Torpedo Search app icon: black torpedo-spyglass on warm yellow"
-            width="210"
-            height="210"
-          />
+          <div class="focus-frame">
+            <span class="br br--tl" aria-hidden="true"></span>
+            <span class="br br--tr" aria-hidden="true"></span>
+            <span class="br br--bl" aria-hidden="true"></span>
+            <span class="br br--br" aria-hidden="true"></span>
+            <img
+              class="hero-icon"
+              src={iconSrc}
+              alt="Torpedo Search app icon: black torpedo-spyglass on focus-lock yellow"
+              width="196"
+              height="196"
+            />
+          </div>
           <p class="hero-icon-caption">Native Metal GUI + CLI</p>
         </div>
       </section>
 
       <Sponsor id="sponsor-top" />
 
-      <section class="section" id="cli">
+      <section class="sheet" id="cli">
         <p class="section-kicker">Same engine in your terminal</p>
         <h2>Search, filter and read documents as JSON</h2>
         <p class="section-intro">
-          Every search, saved template, Finder tag class and document reader works in the desktop window and from the command line. Agents never need to open a viewer to inspect a PDF, Word file or Markdown note.
+          Every search, saved template, Finder tag class and document reader works in the desktop window and from the command line. Agents inspect PDFs, Word files and Markdown notes without opening desktop apps.
         </p>
 
         <div class="terminal" role="region" aria-label="CLI example">
@@ -113,13 +122,13 @@ Find: [describe the files you want]`;
         </div>
       </section>
 
-      <section class="section" id="features">
+      <section class="sheet" id="features">
         <p class="section-kicker">Built for real daily search</p>
         <h2>Everything you reach for in a power search tool</h2>
 
         <div class="grid-3">
           <article class="card">
-            <span class="card-tag tag-lime">Criteria builder</span>
+            <span class="card-tag">Criteria builder</span>
             <h3>Readable AND, OR and NOT rules</h3>
             <p>
               Type shorthand like <code>kind:pdf modified:7d</code> or stack structured rule groups with 18 content kinds, date units from minutes to years and size units from KB to GB.
@@ -127,7 +136,7 @@ Find: [describe the files you want]`;
           </article>
 
           <article class="card">
-            <span class="card-tag tag-cyan">Live previews</span>
+            <span class="card-tag">Live previews</span>
             <h3>Preview files without opening apps</h3>
             <p>
               Flip through PDF pages, play videos and audio natively at 60fps, inspect images and read highlighted text matches right in the sidebar.
@@ -135,7 +144,7 @@ Find: [describe the files you want]`;
           </article>
 
           <article class="card">
-            <span class="card-tag tag-pink">Precision scope</span>
+            <span class="card-tag">Precision scope</span>
             <h3>Exclusions that respect inner folders</h3>
             <p>
               Exclude <code>~/Library</code> or <code>node_modules</code> while still searching a specific folder inside them. Drag folders straight onto the include or exclude bar.
@@ -143,7 +152,7 @@ Find: [describe the files you want]`;
           </article>
 
           <article class="card">
-            <span class="card-tag tag-yellow">Tabs &amp; windows</span>
+            <span class="card-tag">Tabs &amp; windows</span>
             <h3>Work across parallel searches</h3>
             <p>
               Open top tabs with Cmd+T, cascade new windows with Cmd+N, drag columns to reorder them and pick from 24 Spotlight metadata attributes.
@@ -151,7 +160,7 @@ Find: [describe the files you want]`;
           </article>
 
           <article class="card">
-            <span class="card-tag tag-lime">Templates &amp; tags</span>
+            <span class="card-tag">Templates &amp; tags</span>
             <h3>Save once, run anywhere</h3>
             <p>
               Pin your default startup search, save reusable templates and group Finder tags into tag classes shared between the GUI and CLI.
@@ -159,7 +168,7 @@ Find: [describe the files you want]`;
           </article>
 
           <article class="card">
-            <span class="card-tag tag-cyan">Zero bloat</span>
+            <span class="card-tag">Zero bloat</span>
             <h3>Native Metal app in Blood</h3>
             <p>
               Bulk-prefetches Spotlight attributes in RAM so queries finish in tens of milliseconds. Links only Apple system frameworks with no Electron or runtime bundle.
@@ -168,7 +177,7 @@ Find: [describe the files you want]`;
         </div>
       </section>
 
-      <section class="section">
+      <section class="sheet">
         <p class="section-kicker">Three steps</p>
         <h2>Up and running in one minute</h2>
         <ol class="steps">
@@ -196,7 +205,7 @@ Find: [describe the files you want]`;
         </ol>
       </section>
 
-      <section class="section" id="ai">
+      <section class="sheet" id="ai">
         <p class="section-kicker">Ready for agents</p>
         <h2>Copy this prompt into your AI</h2>
         <p class="section-intro">
@@ -213,14 +222,18 @@ Find: [describe the files you want]`;
       </section>
 
       <Sponsor id="sponsor-bottom" />
-
-      <footer class="footer">
-        <span>Torpedo Search · MIT License</span>
-        <span>
-          <a href={repoUrl}>GitHub</a> · <a href={releaseUrl}>Releases</a> · <a href="https://contentjams.com/">ContentJams.com</a>
-        </span>
-      </footer>
     </main>
+
+    <footer class="footer">
+      <div class="footer-row">
+        <span class="footer-brand">Torpedo Search · MIT License</span>
+        <span class="footer-links">
+          <a href={repoUrl}>GitHub</a>
+          <a href={releaseUrl}>Releases</a>
+          <a href="https://contentjams.com/">ContentJams.com</a>
+        </span>
+      </div>
+    </footer>
 
     <script>
       const btn = document.getElementById("copy-prompt");
