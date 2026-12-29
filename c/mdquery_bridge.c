@@ -28,6 +28,7 @@ typedef struct {
     size_t buf_len;
     MDQueryRef active_query;
     dispatch_queue_t queue;
+    uint64_t extra_mask;
 } SearchHub;
 
 static SearchHub g_hub = {
@@ -40,7 +41,14 @@ static SearchHub g_hub = {
     .buf_len = 0,
     .active_query = NULL,
     .queue = NULL,
+    .extra_mask = 0,
 };
+
+void ts_mdquery_set_extra_mask(uint64_t mask) {
+    pthread_mutex_lock(&g_hub.mu);
+    g_hub.extra_mask = mask;
+    pthread_mutex_unlock(&g_hub.mu);
+}
 
 static void ensure_queue(void) {
     if (!g_hub.queue) {
@@ -75,6 +83,39 @@ static long long mditem_date_epoch(MDItemRef item, CFStringRef attr) {
     }
     if (d) CFRelease(d);
     return ep;
+}
+
+static void mditem_copy_str(MDItemRef item, CFStringRef attr, char *out, size_t cap) {
+    out[0] = '\0';
+    CFTypeRef val = MDItemCopyAttribute(item, attr);
+    if (!val) return;
+    CFTypeID tid = CFGetTypeID(val);
+    if (tid == CFStringGetTypeID()) {
+        CFStringGetCString((CFStringRef)val, out, (CFIndex)cap, kCFStringEncodingUTF8);
+    } else if (tid == CFArrayGetTypeID()) {
+        CFArrayRef arr = (CFArrayRef)val;
+        CFIndex c = CFArrayGetCount(arr);
+        size_t pos = 0;
+        for (CFIndex i = 0; i < c && i < 4; i++) {
+            CFTypeRef el = CFArrayGetValueAtIndex(arr, i);
+            if (el && CFGetTypeID(el) == CFStringGetTypeID()) {
+                char one[128];
+                if (CFStringGetCString((CFStringRef)el, one, sizeof(one), kCFStringEncodingUTF8)) {
+                    int w = snprintf(out + pos, cap - pos, "%s%s", pos > 0 ? ", " : "", one);
+                    if (w > 0 && pos + (size_t)w < cap) pos += (size_t)w;
+                }
+            }
+        }
+    } else if (tid == CFNumberGetTypeID()) {
+        long long n = 0;
+        if (CFNumberGetValue((CFNumberRef)val, kCFNumberLongLongType, &n) && n > 0) {
+            snprintf(out, cap, "%lld", n);
+        }
+    }
+    CFRelease(val);
+    for (size_t i = 0; out[i]; i++) {
+        if (out[i] == '\t' || out[i] == '\n' || out[i] == '\r') out[i] = ' ';
+    }
 }
 
 static void snapshot_query_results(MDQueryRef q, uint64_t gen, int is_done) {
@@ -141,9 +182,57 @@ static void snapshot_query_results(MDQueryRef q, uint64_t gen, int is_done) {
             format_epoch((time_t)cre_ep, cre_s, sizeof(cre_s));
             format_epoch((time_t)used_ep, used_s, sizeof(used_s));
 
-            char meta_line[512];
-            snprintf(meta_line, sizeof(meta_line), "\t%s\t%lld\t%lld\t%s\t%lld\t%s\t%lld\t%s\t%s\n",
-                kind_buf, sz, mod_ep, mod_s, cre_ep, cre_s, used_ep, used_s, tags_buf);
+            char authors_b[128], dims_b[48], dur_b[32], pages_b[24], title_b[128], creator_b[96];
+            char wf_b[160], codecs_b[96], abr_b[32], vbr_b[32], cspace_b[48], cam_b[96], kw_b[128], cmt_b[128];
+            authors_b[0] = dims_b[0] = dur_b[0] = pages_b[0] = title_b[0] = creator_b[0] = '\0';
+            wf_b[0] = codecs_b[0] = abr_b[0] = vbr_b[0] = cspace_b[0] = cam_b[0] = kw_b[0] = cmt_b[0] = '\0';
+
+            uint64_t emask = g_hub.extra_mask;
+            if (emask & (1ULL << 0)) mditem_copy_str(item, kMDItemAuthors, authors_b, sizeof(authors_b));
+            if (emask & (1ULL << 1)) {
+                CFNumberRef pw_cf = (CFNumberRef)MDItemCopyAttribute(item, kMDItemPixelWidth);
+                CFNumberRef ph_cf = (CFNumberRef)MDItemCopyAttribute(item, kMDItemPixelHeight);
+                if (pw_cf && ph_cf && CFGetTypeID(pw_cf) == CFNumberGetTypeID() && CFGetTypeID(ph_cf) == CFNumberGetTypeID()) {
+                    long long wv = 0, hv = 0;
+                    if (CFNumberGetValue(pw_cf, kCFNumberLongLongType, &wv) && CFNumberGetValue(ph_cf, kCFNumberLongLongType, &hv) && wv > 0 && hv > 0) {
+                        snprintf(dims_b, sizeof(dims_b), "%lld x %lld", wv, hv);
+                    }
+                }
+                if (pw_cf) CFRelease(pw_cf);
+                if (ph_cf) CFRelease(ph_cf);
+            }
+            if (emask & (1ULL << 2)) {
+                CFNumberRef dur_cf = (CFNumberRef)MDItemCopyAttribute(item, kMDItemDurationSeconds);
+                if (dur_cf && CFGetTypeID(dur_cf) == CFNumberGetTypeID()) {
+                    double dsec = 0.0;
+                    if (CFNumberGetValue(dur_cf, kCFNumberDoubleType, &dsec) && dsec > 0.0) {
+                        long long tot = (long long)(dsec + 0.5);
+                        long long m = tot / 60;
+                        long long r = tot % 60;
+                        if (m >= 60) snprintf(dur_b, sizeof(dur_b), "%lld:%02lld:%02lld", m / 60, m % 60, r);
+                        else snprintf(dur_b, sizeof(dur_b), "%lld:%02lld", m, r);
+                    }
+                }
+                if (dur_cf) CFRelease(dur_cf);
+            }
+            if (emask & (1ULL << 3)) mditem_copy_str(item, kMDItemNumberOfPages, pages_b, sizeof(pages_b));
+            if (emask & (1ULL << 4)) mditem_copy_str(item, kMDItemTitle, title_b, sizeof(title_b));
+            if (emask & (1ULL << 5)) mditem_copy_str(item, kMDItemCreator, creator_b, sizeof(creator_b));
+            if (emask & (1ULL << 6)) mditem_copy_str(item, kMDItemWhereFroms, wf_b, sizeof(wf_b));
+            if (emask & (1ULL << 7)) mditem_copy_str(item, kMDItemCodecs, codecs_b, sizeof(codecs_b));
+            if (emask & (1ULL << 8)) mditem_copy_str(item, kMDItemAudioBitRate, abr_b, sizeof(abr_b));
+            if (emask & (1ULL << 9)) mditem_copy_str(item, kMDItemVideoBitRate, vbr_b, sizeof(vbr_b));
+            if (emask & (1ULL << 10)) mditem_copy_str(item, kMDItemColorSpace, cspace_b, sizeof(cspace_b));
+            if (emask & (1ULL << 11)) mditem_copy_str(item, kMDItemAcquisitionModel, cam_b, sizeof(cam_b));
+            if (emask & (1ULL << 12)) mditem_copy_str(item, kMDItemKeywords, kw_b, sizeof(kw_b));
+            if (emask & (1ULL << 13)) mditem_copy_str(item, kMDItemFinderComment, cmt_b, sizeof(cmt_b));
+
+            char meta_line[2048];
+            snprintf(meta_line, sizeof(meta_line),
+                "\t%s\t%lld\t%lld\t%s\t%lld\t%s\t%lld\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n",
+                kind_buf, sz, mod_ep, mod_s, cre_ep, cre_s, used_ep, used_s, tags_buf,
+                authors_b, dims_b, dur_b, pages_b, title_b, creator_b, wf_b, codecs_b,
+                abr_b, vbr_b, cspace_b, cam_b, kw_b, cmt_b);
 
             append_str_sanitized(&out, &len, &cap, path_buf);
             size_t mlen = strlen(meta_line);
@@ -1309,21 +1398,40 @@ uint64_t ts_drop_poll(uint64_t last_rev, uint8_t *out_paths, size_t out_cap, uin
 }
 
 
-// ---------- NATIVE AVPLAYER AUDIO / VIDEO PLAYBACK BRIDGE ----------
+// ---------- NATIVE AVPLAYER + 60FPS HARDWARE AVPLAYERLAYER VIDEO BRIDGE ----------
 
 typedef struct {
     pthread_mutex_t mu;
     id player;
+    id video_layer;
     int playing;
 } MediaHub;
 
 static MediaHub g_media = {
     .mu = PTHREAD_MUTEX_INITIALIZER,
     .player = NULL,
+    .video_layer = NULL,
     .playing = 0,
 };
 
+static void remove_video_layer_main(id layer) {
+    if (!layer) return;
+    ((void (*)(id, SEL))objc_msgSend)(layer, sel_registerName("removeFromSuperlayer"));
+    ((void (*)(id, SEL))objc_msgSend)(layer, sel_registerName("release"));
+}
+
 static void stop_media_locked(void) {
+    if (g_media.video_layer) {
+        id old_layer = g_media.video_layer;
+        g_media.video_layer = NULL;
+        if (pthread_main_np()) {
+            remove_video_layer_main(old_layer);
+        } else {
+            dispatch_async(dispatch_get_main_queue(), ^{
+                remove_video_layer_main(old_layer);
+            });
+        }
+    }
     if (g_media.player) {
         ((void (*)(id, SEL))objc_msgSend)(g_media.player, sel_registerName("pause"));
         ((void (*)(id, SEL))objc_msgSend)(g_media.player, sel_registerName("release"));
@@ -1332,7 +1440,53 @@ static void stop_media_locked(void) {
     g_media.playing = 0;
 }
 
-uint64_t ts_media_play(const uint8_t *path_ptr, size_t path_len, uint32_t start_sec) {
+static id attach_video_layer_on_main(id player, double preview_w, double top_y, double thumb_h) {
+    Class nsapp_cls = objc_getClass("NSApplication");
+    Class pl_cls = objc_getClass("AVPlayerLayer");
+    if (!nsapp_cls || !pl_cls || !player) return NULL;
+    id app = ((id (*)(id, SEL))objc_msgSend)((id)nsapp_cls, sel_registerName("sharedApplication"));
+    if (!app) return NULL;
+    id wins = ((id (*)(id, SEL))objc_msgSend)(app, sel_registerName("windows"));
+    if (!wins) return NULL;
+    unsigned long wc = ((unsigned long (*)(id, SEL))objc_msgSend)(wins, sel_registerName("count"));
+    if (wc == 0) return NULL;
+    id win = ((id (*)(id, SEL, unsigned long))objc_msgSend)(wins, sel_registerName("objectAtIndex:"), 0);
+    if (!win) return NULL;
+    id view = ((id (*)(id, SEL))objc_msgSend)(win, sel_registerName("contentView"));
+    if (!view) return NULL;
+
+    ((void (*)(id, SEL, BOOL))objc_msgSend)(view, sel_registerName("setWantsLayer:"), 1);
+    id root_layer = ((id (*)(id, SEL))objc_msgSend)(view, sel_registerName("layer"));
+    if (!root_layer) return NULL;
+
+    CGRect bounds = ((CGRect (*)(id, SEL))objc_msgSend)(view, sel_registerName("bounds"));
+    double w = preview_w - 44.0;
+    if (w < 120.0) w = 120.0;
+    double x = (double)bounds.size.width - preview_w + 22.0;
+    if (x < 0.0) x = 0.0;
+    double h = (thumb_h > 40.0) ? thumb_h : 210.0;
+    BOOL flipped = ((BOOL (*)(id, SEL))objc_msgSend)(root_layer, sel_registerName("isGeometryFlipped"));
+    double ly = flipped ? top_y : ((double)bounds.size.height - top_y - h);
+    if (ly < 0.0) ly = 0.0;
+
+    id layer = ((id (*)(id, SEL, id))objc_msgSend)((id)pl_cls, sel_registerName("playerLayerWithPlayer:"), player);
+    if (!layer) return NULL;
+    ((id (*)(id, SEL))objc_msgSend)(layer, sel_registerName("retain"));
+    ((void (*)(id, SEL, CGRect))objc_msgSend)(layer, sel_registerName("setFrame:"), CGRectMake(x, ly, w, h));
+    ((void (*)(id, SEL, id))objc_msgSend)(layer, sel_registerName("setVideoGravity:"), objc_str("AVLayerVideoGravityResizeAspect"));
+    ((void (*)(id, SEL, double))objc_msgSend)(layer, sel_registerName("setCornerRadius:"), 6.0);
+    ((void (*)(id, SEL, BOOL))objc_msgSend)(layer, sel_registerName("setMasksToBounds:"), 1);
+    ((void (*)(id, SEL, double))objc_msgSend)(layer, sel_registerName("setZPosition:"), 50.0);
+    CGColorRef blk = CGColorCreateGenericRGB(0.05, 0.05, 0.06, 1.0);
+    if (blk) {
+        ((void (*)(id, SEL, CGColorRef))objc_msgSend)(layer, sel_registerName("setBackgroundColor:"), blk);
+        CGColorRelease(blk);
+    }
+    ((void (*)(id, SEL, id))objc_msgSend)(root_layer, sel_registerName("addSublayer:"), layer);
+    return layer;
+}
+
+uint64_t ts_media_play(const uint8_t *path_ptr, size_t path_len, uint32_t start_sec, uint8_t show_video, double preview_w, double top_y, double thumb_h) {
     if (!path_ptr || path_len == 0) return 0;
     char path[2048];
     size_t plen = path_len < sizeof(path) - 1 ? path_len : sizeof(path) - 1;
@@ -1355,17 +1509,35 @@ uint64_t ts_media_play(const uint8_t *path_ptr, size_t path_len, uint32_t start_
 
     if (start_sec > 0) {
         CMTime target = CMTimeMakeWithSeconds((double)start_sec, 600);
-        ((void (*)(id, SEL, CMTime))objc_msgSend)(player, sel_registerName("seekToTime:"), target);
+        ((void (*)(id, SEL, CMTime, CMTime, CMTime))objc_msgSend)(
+            player,
+            sel_registerName("seekToTime:toleranceBefore:toleranceAfter:"),
+            target,
+            kCMTimeZero,
+            kCMTimeZero
+        );
     }
 
     pthread_mutex_lock(&g_media.mu);
     stop_media_locked();
     g_media.player = player;
     g_media.playing = 1;
+    if (show_video) {
+        g_media.video_layer = attach_video_layer_on_main(player, preview_w, top_y, thumb_h);
+    }
     pthread_mutex_unlock(&g_media.mu);
 
     ((void (*)(id, SEL))objc_msgSend)(player, sel_registerName("play"));
     return 1;
+}
+
+void ts_media_set_visible(uint8_t visible) {
+    pthread_mutex_lock(&g_media.mu);
+    id layer = g_media.video_layer;
+    pthread_mutex_unlock(&g_media.mu);
+    if (layer) {
+        ((void (*)(id, SEL, BOOL))objc_msgSend)(layer, sel_registerName("setHidden:"), visible ? 0 : 1);
+    }
 }
 
 void ts_media_stop(void) {
@@ -1392,4 +1564,179 @@ void ts_media_pos_ms(uint64_t *status_out, size_t status_len) {
         }
     }
     pthread_mutex_unlock(&g_media.mu);
+}
+
+
+// ---------- NATIVE MACOS TOP MENU BAR (File / Search / View with HoudahSpot shortcuts) ----------
+
+typedef struct {
+    pthread_mutex_t mu;
+    int installed;
+    uint64_t rev;
+    uint32_t last_cmd;
+    id target;
+} MenuHub;
+
+static MenuHub g_menu = {
+    .mu = PTHREAD_MUTEX_INITIALIZER,
+    .installed = 0,
+    .rev = 0,
+    .last_cmd = 0,
+    .target = NULL,
+};
+
+static void ts_menu_action(id self_o, SEL _cmd, id sender) {
+    (void)self_o; (void)_cmd;
+    long tag = ((long (*)(id, SEL))objc_msgSend)(sender, sel_registerName("tag"));
+    if (tag > 0) {
+        pthread_mutex_lock(&g_menu.mu);
+        g_menu.last_cmd = (uint32_t)tag;
+        g_menu.rev++;
+        pthread_mutex_unlock(&g_menu.mu);
+    }
+}
+
+static void add_menu_item(id menu, id target, const char *title, const char *key_eq, unsigned long mods, long tag) {
+    Class mi_cls = objc_getClass("NSMenuItem");
+    id alloc_mi = ((id (*)(id, SEL))objc_msgSend)((id)mi_cls, sel_registerName("alloc"));
+    id item = ((id (*)(id, SEL, id, SEL, id))objc_msgSend)(
+        alloc_mi,
+        sel_registerName("initWithTitle:action:keyEquivalent:"),
+        objc_str(title),
+        sel_registerName("tsMenuAction:"),
+        objc_str(key_eq)
+    );
+    ((void (*)(id, SEL, id))objc_msgSend)(item, sel_registerName("setTarget:"), target);
+    ((void (*)(id, SEL, long))objc_msgSend)(item, sel_registerName("setTag:"), tag);
+    if (mods != 0) {
+        ((void (*)(id, SEL, unsigned long))objc_msgSend)(item, sel_registerName("setKeyEquivalentModifierMask:"), mods);
+    }
+    ((void (*)(id, SEL, id))objc_msgSend)(menu, sel_registerName("addItem:"), item);
+}
+
+static void add_menu_sep(id menu) {
+    Class mi_cls = objc_getClass("NSMenuItem");
+    id sep = ((id (*)(id, SEL))objc_msgSend)((id)mi_cls, sel_registerName("separatorItem"));
+    ((void (*)(id, SEL, id))objc_msgSend)(menu, sel_registerName("addItem:"), sep);
+}
+
+static id make_submenu(const char *title) {
+    Class menu_cls = objc_getClass("NSMenu");
+    id alloc_m = ((id (*)(id, SEL))objc_msgSend)((id)menu_cls, sel_registerName("alloc"));
+    return ((id (*)(id, SEL, id))objc_msgSend)(alloc_m, sel_registerName("initWithTitle:"), objc_str(title));
+}
+
+static void insert_top_menu(id main_menu, id submenu, const char *title, long index) {
+    Class mi_cls = objc_getClass("NSMenuItem");
+    id alloc_mi = ((id (*)(id, SEL))objc_msgSend)((id)mi_cls, sel_registerName("alloc"));
+    id top = ((id (*)(id, SEL, id, SEL, id))objc_msgSend)(
+        alloc_mi,
+        sel_registerName("initWithTitle:action:keyEquivalent:"),
+        objc_str(title),
+        NULL,
+        objc_str("")
+    );
+    ((void (*)(id, SEL, id))objc_msgSend)(top, sel_registerName("setSubmenu:"), submenu);
+    unsigned long count = ((unsigned long (*)(id, SEL))objc_msgSend)(main_menu, sel_registerName("numberOfItems"));
+    long pos = (index >= 0 && (unsigned long)index <= count) ? index : (long)count;
+    ((void (*)(id, SEL, id, long))objc_msgSend)(main_menu, sel_registerName("insertItem:atIndex:"), top, pos);
+}
+
+uint64_t ts_menu_install(void) {
+    pthread_mutex_lock(&g_menu.mu);
+    if (g_menu.installed) {
+        pthread_mutex_unlock(&g_menu.mu);
+        return 1;
+    }
+    pthread_mutex_unlock(&g_menu.mu);
+
+    Class nsapp_cls = objc_getClass("NSApplication");
+    if (!nsapp_cls) return 0;
+    id app = ((id (*)(id, SEL))objc_msgSend)((id)nsapp_cls, sel_registerName("sharedApplication"));
+    if (!app) return 0;
+    id main_menu = ((id (*)(id, SEL))objc_msgSend)(app, sel_registerName("mainMenu"));
+    if (!main_menu) return 0;
+
+    // Create a lightweight ObjC target class for menu actions
+    Class nsobj = objc_getClass("NSObject");
+    Class tcls = objc_getClass("TSMenuTarget");
+    if (!tcls) {
+        tcls = objc_allocateClassPair(nsobj, "TSMenuTarget", 0);
+        if (tcls) {
+            class_addMethod(tcls, sel_registerName("tsMenuAction:"), (IMP)ts_menu_action, "v@:@");
+            objc_registerClassPair(tcls);
+        }
+    }
+    if (!tcls) return 0;
+    id target = ((id (*)(id, SEL))objc_msgSend)((id)tcls, sel_registerName("new"));
+
+    // NSEventModifierFlags
+    const unsigned long MOD_CMD   = (1UL << 20);
+    const unsigned long MOD_SHIFT = (1UL << 17);
+    const unsigned long MOD_OPT   = (1UL << 19);
+    const unsigned long MOD_CTRL  = (1UL << 18);
+
+    // File menu (index 1, right after Torpedo Search)
+    id file_m = make_submenu("File");
+    add_menu_item(file_m, target, "New Search Window", "n", MOD_CMD, 101);
+    add_menu_item(file_m, target, "New Search Tab", "t", MOD_CMD, 102);
+    add_menu_item(file_m, target, "Clone Search Tab", "t", MOD_CMD | MOD_SHIFT, 103);
+    add_menu_item(file_m, target, "Close Tab", "w", MOD_CMD, 104);
+    add_menu_sep(file_m);
+    add_menu_item(file_m, target, "Save As Template...", "s", MOD_CMD | MOD_CTRL, 105);
+    add_menu_item(file_m, target, "Reset Search", "n", MOD_CMD | MOD_SHIFT, 106);
+    insert_top_menu(main_menu, file_m, "File", 1);
+
+    // Search menu (index 3, right after Edit)
+    id search_m = make_submenu("Search");
+    add_menu_item(search_m, target, "Run Search", "\r", MOD_CMD, 201);
+    add_menu_item(search_m, target, "AI Search...", "j", MOD_CMD, 202);
+    add_menu_item(search_m, target, "Command Palette...", "k", MOD_CMD, 203);
+    add_menu_sep(search_m);
+    add_menu_item(search_m, target, "Add Rule", "r", MOD_CMD | MOD_OPT, 204);
+    add_menu_item(search_m, target, "Add OR Group", "g", MOD_CMD | MOD_OPT, 205);
+    add_menu_sep(search_m);
+    add_menu_item(search_m, target, "Add Search Folder...", "l", MOD_CMD | MOD_OPT, 206);
+    add_menu_item(search_m, target, "Add Exclude Folder...", "e", MOD_CMD | MOD_OPT, 207);
+    add_menu_item(search_m, target, "Filter Results...", "f", MOD_CMD | MOD_SHIFT, 208);
+    add_menu_sep(search_m);
+    add_menu_item(search_m, target, "Previous Search", "[", MOD_CMD, 209);
+    add_menu_item(search_m, target, "Next Search", "]", MOD_CMD, 210);
+    insert_top_menu(main_menu, search_m, "Search", 3);
+
+    // Append HoudahSpot items to existing View menu (or create if missing)
+    id view_item = ((id (*)(id, SEL, id))objc_msgSend)(main_menu, sel_registerName("itemWithTitle:"), objc_str("View"));
+    id view_m = view_item ? ((id (*)(id, SEL))objc_msgSend)(view_item, sel_registerName("submenu")) : NULL;
+    if (!view_m) {
+        view_m = make_submenu("View");
+        insert_top_menu(main_menu, view_m, "View", 4);
+    } else {
+        add_menu_sep(view_m);
+    }
+    add_menu_item(view_m, target, "as Grid", "1", MOD_CMD, 301);
+    add_menu_item(view_m, target, "as List", "2", MOD_CMD, 302);
+    add_menu_sep(view_m);
+    add_menu_item(view_m, target, "Toggle Left / Top Filters", "f", MOD_CMD | MOD_OPT, 303);
+    add_menu_item(view_m, target, "Toggle Preview Pane", "p", MOD_CMD | MOD_OPT, 304);
+    add_menu_item(view_m, target, "Toggle Dark Mode", "d", MOD_CMD | MOD_SHIFT, 305);
+    add_menu_sep(view_m);
+    add_menu_item(view_m, target, "Previous Tab", "[", MOD_CMD | MOD_SHIFT, 306);
+    add_menu_item(view_m, target, "Next Tab", "]", MOD_CMD | MOD_SHIFT, 307);
+
+    pthread_mutex_lock(&g_menu.mu);
+    g_menu.target = target;
+    g_menu.installed = 1;
+    pthread_mutex_unlock(&g_menu.mu);
+    return 1;
+}
+
+uint32_t ts_menu_poll(uint64_t *rev_inout, size_t rev_len) {
+    uint32_t cmd = 0;
+    pthread_mutex_lock(&g_menu.mu);
+    if (rev_inout && rev_len >= 1 && g_menu.rev != rev_inout[0]) {
+        rev_inout[0] = g_menu.rev;
+        cmd = g_menu.last_cmd;
+    }
+    pthread_mutex_unlock(&g_menu.mu);
+    return cmd;
 }

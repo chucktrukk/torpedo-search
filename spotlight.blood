@@ -5,6 +5,7 @@ namespace torpedo_search;
 
 pub extern service MdBridge {
     fn start(query: [u8], scopes: [u8], max_count: u64) -> u64 = "ts_mdquery_start"
+    fn set_extra_mask(mask: u64) = "ts_mdquery_set_extra_mask"
     fn poll(gen: u64, @ptr mut rev: [u64], mut out_buf: [u8], mut status: [u8]) -> u64 = "ts_mdquery_poll"
     fn stop() = "ts_mdquery_stop"
     fn file_meta(path: [u8], mut out_buf: [u8]) -> u64 = "ts_file_meta"
@@ -18,14 +19,58 @@ pub extern service MdBridge {
     fn ai_poll(gen: u64, mut out_buf: [u8], mut done: [u8]) -> u64 = "ts_ai_poll"
     fn drop_install() -> u64 = "ts_drop_install"
     fn drop_poll(last_rev: u64, mut out_paths: [u8], mut state_out: [u64]) -> u64 = "ts_drop_poll"
-    fn media_play(path: [u8], start_sec: u32) -> u64 = "ts_media_play"
+    fn media_play(path: [u8], start_sec: u32, show_video: u8, preview_w: f64, top_y: f64, thumb_h: f64) -> u64 = "ts_media_play"
+    fn media_set_visible(visible: u8) = "ts_media_set_visible"
     fn media_stop() = "ts_media_stop"
     fn media_pos_ms(mut status_out: [u64]) = "ts_media_pos_ms"
+    fn menu_install() -> u64 = "ts_menu_install"
+    fn menu_poll(@ptr mut rev: [u64]) -> u32 = "ts_menu_poll"
 }
 
-pub fn media_play(path: str, start_sec: u32) -> bool needs { MdBridge } {
+pub fn sync_extra_columns_mask(cols: Vec<TableColumn>) needs { MdBridge } {
+    let mask: u64 = 0u64
+    for c in cols {
+        let bit: u64 = match c.kind {
+            .Authors => 1u64 << 0u64
+            .Dimensions => 1u64 << 1u64
+            .Duration => 1u64 << 2u64
+            .Pages => 1u64 << 3u64
+            .Title => 1u64 << 4u64
+            .Creator => 1u64 << 5u64
+            .WhereFrom => 1u64 << 6u64
+            .Codecs => 1u64 << 7u64
+            .AudioBitRate => 1u64 << 8u64
+            .VideoBitRate => 1u64 << 9u64
+            .ColorSpace => 1u64 << 10u64
+            .CameraModel => 1u64 << 11u64
+            .Keywords => 1u64 << 12u64
+            .Comment => 1u64 << 13u64
+            _ => 0u64
+        }
+        mask = mask | bit
+    }
+    MdBridge.set_extra_mask(mask)
+}
+
+pub fn install_native_menu_bar() -> bool needs { MdBridge } {
+    MdBridge.menu_install() != 0u64
+}
+
+pub fn poll_native_menu(mut last_rev: u64) -> u32 needs { MdBridge } {
+    let arr = Vec.filled<u64>(1u64, last_rev)
+    let sl = arr.items.slice_mut(0u64, 1u64)
+    let cmd = MdBridge.menu_poll(mut sl)
+    last_rev = arr[0]
+    cmd
+}
+
+pub fn media_play(path: str, start_sec: u32, show_video: bool, preview_w: f32, top_y: f32, thumb_h: f32) -> bool needs { MdBridge } {
     let pb = std.bytes.of_str(path)
-    MdBridge.media_play(pb.view_of(), start_sec) != 0u64
+    MdBridge.media_play(pb.view_of(), start_sec, if show_video { 1u8 } else { 0u8 }, preview_w.to_f64(), top_y.to_f64(), thumb_h.to_f64()) != 0u64
+}
+
+pub fn media_set_visible(visible: bool) needs { MdBridge } {
+    MdBridge.media_set_visible(if visible { 1u8 } else { 0u8 })
 }
 
 pub fn media_stop() needs { MdBridge } {
@@ -452,11 +497,11 @@ pub fn poll_spotlight_async(
     }
 
     let rev_arr = Vec.filled<u64>(1u64, last_rev)
-    let out_buf = Vec.filled<u8>(262144u64, 0u8)
+    let out_buf = Vec.filled<u8>(524288u64, 0u8)
     let status = Vec.filled<u8>(4u64, 0u8)
 
     let rev_sl = rev_arr.items.slice_mut(0u64, 1u64)
-    let out_sl = out_buf.items.slice_mut(0u64, 262144u64)
+    let out_sl = out_buf.items.slice_mut(0u64, 524288u64)
     let st_sl = status.items.slice_mut(0u64, 4u64)
     let n = MdBridge.poll(gen, mut rev_sl, mut out_sl, mut st_sl)
     last_rev = rev_arr[0]
@@ -516,6 +561,20 @@ pub fn poll_spotlight_async(
                 if !ct.is_empty() { tags.push(move ct) }
             }
         }
+        let authors_s = if cols.len() > 10u64 { cols[10].clone() } else { "" }
+        let dims_s = if cols.len() > 11u64 { cols[11].clone() } else { "" }
+        let dur_s = if cols.len() > 12u64 { cols[12].clone() } else { "" }
+        let pages_s = if cols.len() > 13u64 { cols[13].clone() } else { "" }
+        let title_s = if cols.len() > 14u64 { cols[14].clone() } else { "" }
+        let creator_s = if cols.len() > 15u64 { cols[15].clone() } else { "" }
+        let wf_s = if cols.len() > 16u64 { cols[16].clone() } else { "" }
+        let codecs_s = if cols.len() > 17u64 { cols[17].clone() } else { "" }
+        let abr_s = if cols.len() > 18u64 { cols[18].clone() } else { "" }
+        let vbr_s = if cols.len() > 19u64 { cols[19].clone() } else { "" }
+        let cspace_s = if cols.len() > 20u64 { cols[20].clone() } else { "" }
+        let cam_s = if cols.len() > 21u64 { cols[21].clone() } else { "" }
+        let kw_s = if cols.len() > 22u64 { cols[22].clone() } else { "" }
+        let cmt_s = if cols.len() > 23u64 { cols[23].clone() } else { "" }
         items.push(SearchResult {
             path: move p
             name: move name
@@ -530,6 +589,20 @@ pub fn poll_spotlight_async(
             last_used: move used_s
             last_used_epoch: used_ep
             tags: move tags
+            authors: move authors_s
+            dims: move dims_s
+            duration: move dur_s
+            pages: move pages_s
+            title: move title_s
+            creator: move creator_s
+            where_from: move wf_s
+            codecs: move codecs_s
+            audio_bitrate: move abr_s
+            video_bitrate: move vbr_s
+            color_space: move cspace_s
+            camera_model: move cam_s
+            keywords: move kw_s
+            comment: move cmt_s
         })
         if items.len() >= cap * 2u64 { break }
     }
@@ -1095,6 +1168,20 @@ pub fn sort_search_results(mut items: Vec<SearchResult>, col: ColumnKind, asc: b
             .FilePath => cmp_str_ci(a.path, b.path)
             .FileExtension => cmp_str_ci(a.ext, b.ext)
             .Tags => cmp_str_ci(std.text.join(a.tags, ","), std.text.join(b.tags, ","))
+            .Authors => cmp_str_ci(a.authors, b.authors)
+            .Dimensions => cmp_str_ci(a.dims, b.dims)
+            .Duration => cmp_str_ci(a.duration, b.duration)
+            .Pages => cmp_str_ci(a.pages, b.pages)
+            .Title => cmp_str_ci(a.title, b.title)
+            .Creator => cmp_str_ci(a.creator, b.creator)
+            .WhereFrom => cmp_str_ci(a.where_from, b.where_from)
+            .Codecs => cmp_str_ci(a.codecs, b.codecs)
+            .AudioBitRate => cmp_str_ci(a.audio_bitrate, b.audio_bitrate)
+            .VideoBitRate => cmp_str_ci(a.video_bitrate, b.video_bitrate)
+            .ColorSpace => cmp_str_ci(a.color_space, b.color_space)
+            .CameraModel => cmp_str_ci(a.camera_model, b.camera_model)
+            .Keywords => cmp_str_ci(a.keywords, b.keywords)
+            .Comment => cmp_str_ci(a.comment, b.comment)
         }
         flip_ord(raw, asc)
     }

@@ -208,6 +208,7 @@ pub struct WorkspacePrefs {
     pub left_filters_w: f32 = 340.0
     pub preview_w: f32 = 380.0
     pub columns: Vec<TableColumn> = default_table_columns()
+    pub menu_columns: Vec<ColumnKind> = default_menu_columns()
     pub sort_col: ColumnKind = .Name
     pub sort_asc: bool = true
 }
@@ -272,6 +273,20 @@ pub enum ColumnKind {
     FilePath
     FileExtension
     Tags
+    Authors
+    Dimensions
+    Duration
+    Pages
+    Title
+    Creator
+    WhereFrom
+    Codecs
+    AudioBitRate
+    VideoBitRate
+    ColorSpace
+    CameraModel
+    Keywords
+    Comment
 }
 
 pub fn ColumnKind.label(c: ColumnKind) -> str {
@@ -286,6 +301,49 @@ pub fn ColumnKind.label(c: ColumnKind) -> str {
         .FilePath => "File Path"
         .FileExtension => "File Extension"
         .Tags => "Tags"
+        .Authors => "Authors"
+        .Dimensions => "Dimensions"
+        .Duration => "Duration"
+        .Pages => "Pages"
+        .Title => "Title"
+        .Creator => "Content Creator"
+        .WhereFrom => "Where From"
+        .Codecs => "Codecs"
+        .AudioBitRate => "Audio Bit Rate"
+        .VideoBitRate => "Video Bit Rate"
+        .ColorSpace => "Color Space"
+        .CameraModel => "Camera Model"
+        .Keywords => "Keywords"
+        .Comment => "Finder Comment"
+    }
+}
+
+pub fn ColumnKind.description(c: ColumnKind) -> str {
+    match c {
+        .Name => "Display name of the file or folder"
+        .Kind => "Human-readable file kind (PDF, Video, Folder)"
+        .DateModified => "Date and time the file contents last changed"
+        .DateCreated => "Date and time the file was created"
+        .DateLastUsed => "Date and time the file was last opened"
+        .FileSize => "Size of the file on disk"
+        .ParentFolder => "Name of the enclosing folder"
+        .FilePath => "Full path of the enclosing folder"
+        .FileExtension => "Filename extension (pdf, mp4, md)"
+        .Tags => "Finder color and custom tags"
+        .Authors => "The author, or authors, of the contents of the file"
+        .Dimensions => "Pixel width and height of an image or video"
+        .Duration => "Playback length of an audio or video file"
+        .Pages => "Number of pages in a document or PDF"
+        .Title => "Title of the document, song, or video"
+        .Creator => "Application used to create the file"
+        .WhereFrom => "URL or source where the file was downloaded from"
+        .Codecs => "Codecs used to encode or decode the media"
+        .AudioBitRate => "Bit rate of the audio in the media"
+        .VideoBitRate => "Bit rate of the video in the media"
+        .ColorSpace => "Color space model of the image (RGB, CMYK)"
+        .CameraModel => "Camera or device model used to capture the media"
+        .Keywords => "Spotlight keywords associated with the file"
+        .Comment => "Finder Spotlight comment on the file"
     }
 }
 
@@ -301,6 +359,20 @@ pub fn ColumnKind.default_width(c: ColumnKind) -> f32 {
         .FilePath => 220.0
         .FileExtension => 64.0
         .Tags => 120.0
+        .Authors => 140.0
+        .Dimensions => 104.0
+        .Duration => 78.0
+        .Pages => 66.0
+        .Title => 160.0
+        .Creator => 130.0
+        .WhereFrom => 180.0
+        .Codecs => 110.0
+        .AudioBitRate => 96.0
+        .VideoBitRate => 96.0
+        .ColorSpace => 96.0
+        .CameraModel => 130.0
+        .Keywords => 140.0
+        .Comment => 160.0
     }
 }
 
@@ -318,6 +390,21 @@ pub fn default_table_columns() -> Vec<TableColumn> {
     ]
 }
 
+pub fn default_menu_columns() -> Vec<ColumnKind> {
+    [
+        .Name,
+        .Kind,
+        .DateModified,
+        .DateCreated,
+        .DateLastUsed,
+        .FileSize,
+        .ParentFolder,
+        .FilePath,
+        .FileExtension,
+        .Tags,
+    ]
+}
+
 pub fn all_column_kinds() -> Vec<ColumnKind> {
     [
         .Name,
@@ -330,6 +417,20 @@ pub fn all_column_kinds() -> Vec<ColumnKind> {
         .FilePath,
         .FileExtension,
         .Tags,
+        .AudioBitRate,
+        .Authors,
+        .CameraModel,
+        .Codecs,
+        .ColorSpace,
+        .Creator,
+        .Dimensions,
+        .Duration,
+        .Comment,
+        .Keywords,
+        .Pages,
+        .Title,
+        .VideoBitRate,
+        .WhereFrom,
     ]
 }
 
@@ -348,6 +449,20 @@ pub struct SearchResult {
     pub last_used: str = ""
     pub last_used_epoch: i64 = 0i64
     pub tags: Vec<str> = []
+    pub authors: str = ""
+    pub dims: str = ""
+    pub duration: str = ""
+    pub pages: str = ""
+    pub title: str = ""
+    pub creator: str = ""
+    pub where_from: str = ""
+    pub codecs: str = ""
+    pub audio_bitrate: str = ""
+    pub video_bitrate: str = ""
+    pub color_space: str = ""
+    pub camera_model: str = ""
+    pub keywords: str = ""
+    pub comment: str = ""
 }
 
 @derive(Eq, Show, std.Json)

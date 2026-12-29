@@ -3,6 +3,14 @@ namespace torpedo_search;
 // Torpedo Search native Metal UI (pkg/ui + pkg/ui/app).
 // Attio layout + Uber contrast + shadcn neutral tokens + progressive disclosure.
 
+@derive(Copy, Eq, Show)
+pub enum DropdownTarget {
+    RuleField { group_id: u64, rule_id: u64 }
+    RuleOp { group_id: u64, rule_id: u64 }
+    RuleKindVal { group_id: u64, rule_id: u64 }
+    PostFilterMode
+}
+
 pub enum Msg {
     ToggleTheme
     ToggleRawQuery
@@ -12,6 +20,9 @@ pub enum Msg {
     ToggleGridView
     NewWindow
     NewTab
+    CloneTab { idx: u64 }
+    PrevTab
+    NextTab
     SelectTab { idx: u64 }
     CloseTab { idx: u64 }
     HistoryBack
@@ -113,6 +124,20 @@ pub enum Msg {
     CloseRowMenu
     ToggleColumnsMenu
     CloseColumnsMenu
+    OpenAttrPicker
+    CloseAttrPicker
+    SetAttrPickerQuery { value: str }
+    ToggleMenuColumn { kind: ColumnKind }
+    ResetMenuColumns
+    DragMenuColumn { idx: u64, dy: f32, ended: bool }
+    OpenDropdown { target: DropdownTarget }
+    CloseDropdown
+    SetDropdownQuery { value: str }
+    PickRuleField { group_id: u64, rule_id: u64, field: CriterionField }
+    PickRuleOp { group_id: u64, rule_id: u64, op: RelOp }
+    PickRuleValue { group_id: u64, rule_id: u64, value: str }
+    PickPostFilterMode { mode: PostFilterMode }
+    CloseAllOverlays
     ToggleColumn { kind: ColumnKind }
     ResetColumns
     SortByColumn { kind: ColumnKind }
@@ -158,6 +183,7 @@ pub struct AppState {
     pub preview_gen: u64 = 0u64
     pub thumb_gen: u64 = 0u64
     pub drop_rev: u64 = 0u64
+    pub menu_rev: u64 = 0u64
     pub drop_hovering: bool = false
     pub drop_hover_y: u64 = 0u64
     pub thumb_img_id: ui.ImageId = ui.ImageId.none()
@@ -213,10 +239,16 @@ pub struct AppState {
     pub highlight_terms: Vec<str> = []
     pub results: Vec<SearchResult> = []
     pub columns: Vec<TableColumn> = default_table_columns()
+    pub menu_columns: Vec<ColumnKind> = default_menu_columns()
     pub sort_col: ColumnKind = .Name
     pub sort_asc: bool = true
     pub show_columns_menu: bool = false
+    pub show_attr_picker: bool = false
+    pub attr_picker_query: str = ""
+    pub open_dropdown: Option<DropdownTarget> = .None
+    pub dropdown_query: str = ""
     pub drag_col_origin: f32 = 0.0
+    pub drag_cm_origin: f32 = 0.0
     pub drag_start_w: f32 = 0.0
     pub sidebar_w: f32 = 228.0
     pub left_filters_w: f32 = 340.0
@@ -582,6 +614,34 @@ pub fn reduce_pure(mut s: AppState, move msg: Msg) -> u8 {
             s.thumb_w = 0.0
             s.thumb_h = 0.0
             0u8
+        }
+        .CloneTab { idx } => {
+            s.show_palette = false
+            if s.active_tab_idx < s.tabs.len() {
+                let cur_id = s.tabs[s.active_tab_idx].id
+                s.tabs[s.active_tab_idx] = snapshot_current_tab(s, cur_id)
+            }
+            let src_i = if idx < s.tabs.len() { idx } else { s.active_tab_idx }
+            if src_i < s.tabs.len() {
+                let tid = alloc_id(mut s)
+                let cloned = s.tabs[src_i].clone()
+                cloned.id = tid
+                s.tabs.push(cloned.clone())
+                s.active_tab_idx = s.tabs.len() - 1u64
+                restore_tab_into_state(mut s, cloned)
+                if s.selected_idx.is_some() { return 3u8 }
+            }
+            0u8
+        }
+        .PrevTab => {
+            if s.tabs.len() <= 1u64 { return 0u8 }
+            let next_i = if s.active_tab_idx > 0u64 { s.active_tab_idx - 1u64 } else { s.tabs.len() - 1u64 }
+            return reduce_pure(mut s, Msg.SelectTab { idx: next_i })
+        }
+        .NextTab => {
+            if s.tabs.len() <= 1u64 { return 0u8 }
+            let next_i = if s.active_tab_idx + 1u64 < s.tabs.len() { s.active_tab_idx + 1u64 } else { 0u64 }
+            return reduce_pure(mut s, Msg.SelectTab { idx: next_i })
         }
         .SelectTab { idx } => {
             if idx >= s.tabs.len() || idx == s.active_tab_idx { return 0u8 }
@@ -1374,11 +1434,186 @@ pub fn reduce_pure(mut s: AppState, move msg: Msg) -> u8 {
             0u8
         }
         .ToggleColumnsMenu => {
+            s.open_dropdown = .None
+            s.show_attr_picker = false
             s.show_columns_menu = !s.show_columns_menu
             0u8
         }
         .CloseColumnsMenu => {
             s.show_columns_menu = false
+            0u8
+        }
+        .OpenAttrPicker => {
+            s.show_columns_menu = false
+            s.open_dropdown = .None
+            s.show_attr_picker = true
+            s.attr_picker_query = ""
+            0u8
+        }
+        .CloseAttrPicker => {
+            s.show_attr_picker = false
+            0u8
+        }
+        .SetAttrPickerQuery { value } => {
+            s.attr_picker_query = move value
+            0u8
+        }
+        .ToggleMenuColumn { kind } => {
+            if kind is .Name { return 0u8 }
+            let in_menu = false
+            for m in s.menu_columns {
+                if m == kind { in_menu = true }
+            }
+            if in_menu {
+                let next_m: Vec<ColumnKind> = []
+                for m in s.menu_columns {
+                    if m != kind { next_m.push(m) }
+                }
+                s.menu_columns = move next_m
+                let next_c: Vec<TableColumn> = []
+                for c in s.columns {
+                    if c.kind != kind { next_c.push(c) }
+                }
+                s.columns = move next_c
+            } else {
+                s.menu_columns.push(kind)
+                if find_column_index(s.columns, kind).is_none() {
+                    s.columns.push(TableColumn { kind: kind, width: kind.default_width() })
+                }
+            }
+            s.store.prefs.menu_columns = s.menu_columns.clone()
+            s.store.prefs.columns = s.columns.clone()
+            2u8
+        }
+        .ResetMenuColumns => {
+            s.menu_columns = default_menu_columns()
+            s.columns = default_table_columns()
+            s.store.prefs.menu_columns = s.menu_columns.clone()
+            s.store.prefs.columns = s.columns.clone()
+            2u8
+        }
+        .DragMenuColumn { idx, dy, ended } => {
+            if ended {
+                s.drag_cm_origin = 0.0
+                return 2u8
+            }
+            let delta = dy - s.drag_cm_origin
+            if delta > 24.0 && idx + 1u64 < s.columns.len() {
+                let tmp = s.columns[idx + 1u64]
+                s.columns[idx + 1u64] = s.columns[idx]
+                s.columns[idx] = tmp
+                s.drag_cm_origin = dy
+                s.store.prefs.columns = s.columns.clone()
+            } else if delta < -24.0 && idx > 0u64 {
+                let tmp = s.columns[idx - 1u64]
+                s.columns[idx - 1u64] = s.columns[idx]
+                s.columns[idx] = tmp
+                s.drag_cm_origin = dy
+                s.store.prefs.columns = s.columns.clone()
+            }
+            0u8
+        }
+        .OpenDropdown { target } => {
+            s.show_columns_menu = false
+            s.show_attr_picker = false
+            s.tpl_menu_idx = .None
+            s.tc_edit_idx = .None
+            if s.open_dropdown is .Some(cur) && cur == target {
+                s.open_dropdown = .None
+            } else {
+                s.open_dropdown = .Some(target)
+                s.dropdown_query = ""
+            }
+            0u8
+        }
+        .CloseDropdown => {
+            s.open_dropdown = .None
+            s.dropdown_query = ""
+            0u8
+        }
+        .SetDropdownQuery { value } => {
+            s.dropdown_query = move value
+            0u8
+        }
+        .PickRuleField { group_id, rule_id, field } => {
+            if group_id == s.root_group.id {
+                for i in 0..s.root_group.rules.len() {
+                    if s.root_group.rules[i].id == rule_id {
+                        s.root_group.rules[i].field = field
+                        s.root_group.rules[i].op = default_op_for_field(field)
+                    }
+                }
+            } else {
+                for gi in 0..s.root_group.subgroups.len() {
+                    if s.root_group.subgroups[gi].id == group_id {
+                        for i in 0..s.root_group.subgroups[gi].rules.len() {
+                            if s.root_group.subgroups[gi].rules[i].id == rule_id {
+                                s.root_group.subgroups[gi].rules[i].field = field
+                                s.root_group.subgroups[gi].rules[i].op = default_op_for_field(field)
+                            }
+                        }
+                    }
+                }
+            }
+            s.open_dropdown = .None
+            s.dropdown_query = ""
+            recompute_query_preview(mut s)
+            0u8
+        }
+        .PickRuleOp { group_id, rule_id, op } => {
+            if group_id == s.root_group.id {
+                for i in 0..s.root_group.rules.len() {
+                    if s.root_group.rules[i].id == rule_id {
+                        s.root_group.rules[i].op = op
+                    }
+                }
+            } else {
+                for gi in 0..s.root_group.subgroups.len() {
+                    if s.root_group.subgroups[gi].id == group_id {
+                        for i in 0..s.root_group.subgroups[gi].rules.len() {
+                            if s.root_group.subgroups[gi].rules[i].id == rule_id {
+                                s.root_group.subgroups[gi].rules[i].op = op
+                            }
+                        }
+                    }
+                }
+            }
+            s.open_dropdown = .None
+            s.dropdown_query = ""
+            recompute_query_preview(mut s)
+            0u8
+        }
+        .PickRuleValue { group_id, rule_id, value } => {
+            if group_id == s.root_group.id {
+                mutate_rule_in_vec(mut s.root_group.rules, rule_id, 4u8, value)
+            } else {
+                for i in 0..s.root_group.subgroups.len() {
+                    if s.root_group.subgroups[i].id == group_id {
+                        mutate_rule_in_vec(mut s.root_group.subgroups[i].rules, rule_id, 4u8, value)
+                    }
+                }
+            }
+            s.open_dropdown = .None
+            s.dropdown_query = ""
+            recompute_query_preview(mut s)
+            1u8
+        }
+        .PickPostFilterMode { mode } => {
+            s.post_filter.mode = mode
+            s.open_dropdown = .None
+            s.dropdown_query = ""
+            1u8
+        }
+        .CloseAllOverlays => {
+            s.show_palette = false
+            s.show_columns_menu = false
+            s.show_attr_picker = false
+            s.open_dropdown = .None
+            s.dropdown_query = ""
+            s.tpl_menu_idx = .None
+            s.tpl_rename_idx = .None
+            s.tc_edit_idx = .None
+            s.row_menu_idx = .None
             0u8
         }
         .ResetColumns => {
@@ -1533,6 +1768,7 @@ pub fn handle_event(mut s: AppState, move msg: Msg, mut cmds: ui.Cmds<Msg>, mut 
         }
         s.searching = true
         s.search_rev = 0u64
+        sync_extra_columns_mask(s.columns)
         s.search_gen = start_spotlight_async(s.compiled_query, s.search_scopes, s.home_dir, 400u64)
         cmds.after(std.time.millis(25i64), Msg.PollSearch)
     } else if effect == 6u8 {
@@ -1759,6 +1995,30 @@ pub fn handle_event(mut s: AppState, move msg: Msg, mut cmds: ui.Cmds<Msg>, mut 
                 cmds.send(Msg.RunSearch)
             }
         }
+        let mcmd = poll_native_menu(mut s.menu_rev)
+        if mcmd == 101u32 { cmds.send(Msg.NewWindow) }
+        else if mcmd == 102u32 { cmds.send(Msg.NewTab) }
+        else if mcmd == 103u32 { cmds.send(Msg.CloneTab { idx: s.active_tab_idx }) }
+        else if mcmd == 104u32 { cmds.send(Msg.CloseTab { idx: s.active_tab_idx }) }
+        else if mcmd == 105u32 { cmds.send(Msg.ToggleSaveTemplateDrawer) }
+        else if mcmd == 106u32 { cmds.send(Msg.ClearAll) }
+        else if mcmd == 201u32 { cmds.send(Msg.RunSearch) }
+        else if mcmd == 202u32 { cmds.send(Msg.ToggleAiBar) }
+        else if mcmd == 203u32 { cmds.send(Msg.ToggleCommandPalette) }
+        else if mcmd == 204u32 { cmds.send(Msg.AddRootRule) }
+        else if mcmd == 205u32 { cmds.send(Msg.AddSubgroup) }
+        else if mcmd == 206u32 { cmds.send(Msg.PickScopeFolder) }
+        else if mcmd == 207u32 { cmds.send(Msg.PickExcludeFolder) }
+        else if mcmd == 208u32 { cmds.send(Msg.TogglePostFilterBar) }
+        else if mcmd == 209u32 { cmds.send(Msg.HistoryBack) }
+        else if mcmd == 210u32 { cmds.send(Msg.HistoryForward) }
+        else if mcmd == 301u32 { cmds.send(Msg.SetGridView { grid: true }) }
+        else if mcmd == 302u32 { cmds.send(Msg.SetGridView { grid: false }) }
+        else if mcmd == 303u32 { cmds.send(Msg.ToggleFiltersLayout) }
+        else if mcmd == 304u32 { cmds.send(Msg.TogglePreviewPane) }
+        else if mcmd == 305u32 { cmds.send(Msg.ToggleTheme) }
+        else if mcmd == 306u32 { cmds.send(Msg.PrevTab) }
+        else if mcmd == 307u32 { cmds.send(Msg.NextTab) }
         cmds.after(std.time.millis(80i64), Msg.PollDrop)
     } else if effect == 20u8 {
         open_new_window()
@@ -1797,9 +2057,11 @@ pub fn handle_event(mut s: AppState, move msg: Msg, mut cmds: ui.Cmds<Msg>, mut 
         s.status_notice = "Moved ${trashed.len()} files to Trash"
     } else if effect == 24u8 {
         if s.selected_idx is .Some(i) && i < s.results.len() {
-            let ok = media_play(s.results[i].path, s.media_sec)
+            let show_vid = is_video_ext(s.results[i].ext) && s.show_preview_pane && s.preview_visual_tab
+            let th = if s.thumb_h > 40.0 { s.thumb_h } else { 210.0 }
+            let ok = media_play(s.results[i].path, s.media_sec, show_vid, s.preview_w, 216.0, th)
             if ok {
-                cmds.after(std.time.millis(200i64), Msg.PollMedia)
+                cmds.after(std.time.millis(120i64), Msg.PollMedia)
             } else {
                 s.media_playing = false
             }
@@ -1808,35 +2070,30 @@ pub fn handle_event(mut s: AppState, move msg: Msg, mut cmds: ui.Cmds<Msg>, mut 
         media_stop()
     } else if effect == 26u8 {
         if s.selected_idx is .Some(i) && i < s.results.len() {
-            if is_video_ext(s.results[i].ext) {
+            if s.media_playing {
+                let show_vid = is_video_ext(s.results[i].ext) && s.show_preview_pane && s.preview_visual_tab
+                let th = if s.thumb_h > 40.0 { s.thumb_h } else { 210.0 }
+                let _ = media_play(s.results[i].path, s.media_sec, show_vid, s.preview_w, 216.0, th)
+            } else if is_video_ext(s.results[i].ext) {
                 s.thumb_gen = start_thumb_async(s.results[i].path, 680u32, 480u32, s.media_sec)
                 if s.thumb_gen != 0u64 {
                     cmds.after(std.time.millis(35i64), Msg.PollThumb)
                 }
             }
-            if s.media_playing {
-                let _ = media_play(s.results[i].path, s.media_sec)
-            }
         }
     } else if effect == 27u8 {
         if !s.media_playing { return }
+        let modal_open = s.show_palette || s.show_columns_menu || s.show_attr_picker || s.open_dropdown.is_some() || s.tpl_menu_idx.is_some() || s.tc_edit_idx.is_some() || !s.show_preview_pane || !s.preview_visual_tab
+        media_set_visible(!modal_open)
         let (playing, pos_ms) = media_poll_pos()
         let cur_sec = (pos_ms / 1000u64).to_u32()
         s.media_sec = cur_sec
         if !playing {
             s.media_playing = false
+            media_stop()
             return
         }
-        if s.selected_idx is .Some(i) && i < s.results.len() && is_video_ext(s.results[i].ext) {
-            if cur_sec != s.media_last_frame_sec {
-                s.media_last_frame_sec = cur_sec
-                s.thumb_gen = start_thumb_async(s.results[i].path, 680u32, 480u32, cur_sec)
-                if s.thumb_gen != 0u64 {
-                    cmds.after(std.time.millis(35i64), Msg.PollThumb)
-                }
-            }
-        }
-        cmds.after(std.time.millis(220i64), Msg.PollMedia)
+        cmds.after(std.time.millis(120i64), Msg.PollMedia)
     } else if effect == 28u8 {
         if !s.open_child_target.is_empty() {
             open_in_default_app(s.open_child_target)
@@ -1860,16 +2117,23 @@ pub fn draw_app(s: AppState, mut v: ui.View<Msg>) {
     v.key(ui.KeyIn.Enter, ui.Mods { cmd: true }, Msg.RunSearch)
     v.key(ui.KeyIn.Char { ch: 107u32 }, ui.Mods { cmd: true }, Msg.ToggleCommandPalette)
     v.key(ui.KeyIn.Char { ch: 116u32 }, ui.Mods { cmd: true }, Msg.NewTab)
+    v.key(ui.KeyIn.Char { ch: 116u32 }, ui.Mods { cmd: true, shift: true }, Msg.CloneTab { idx: s.active_tab_idx })
     v.key(ui.KeyIn.Char { ch: 119u32 }, ui.Mods { cmd: true }, Msg.CloseTab { idx: s.active_tab_idx })
     v.key(ui.KeyIn.Char { ch: 110u32 }, ui.Mods { cmd: true }, Msg.NewWindow)
+    v.key(ui.KeyIn.Char { ch: 106u32 }, ui.Mods { cmd: true }, Msg.ToggleAiBar)
+    v.key(ui.KeyIn.Char { ch: 102u32 }, ui.Mods { cmd: true, shift: true }, Msg.TogglePostFilterBar)
+    v.key(ui.KeyIn.Char { ch: 112u32 }, ui.Mods { cmd: true, opt: true }, Msg.TogglePreviewPane)
+    v.key(ui.KeyIn.Char { ch: 100u32 }, ui.Mods { cmd: true, shift: true }, Msg.ToggleTheme)
     v.key(ui.KeyIn.Char { ch: 49u32 }, ui.Mods { cmd: true }, Msg.SetGridView { grid: true })
     v.key(ui.KeyIn.Char { ch: 50u32 }, ui.Mods { cmd: true }, Msg.SetGridView { grid: false })
     v.key(ui.KeyIn.Char { ch: 91u32 }, ui.Mods { cmd: true }, Msg.HistoryBack)
     v.key(ui.KeyIn.Char { ch: 93u32 }, ui.Mods { cmd: true }, Msg.HistoryForward)
+    v.key(ui.KeyIn.Char { ch: 91u32 }, ui.Mods { cmd: true, shift: true }, Msg.PrevTab)
+    v.key(ui.KeyIn.Char { ch: 93u32 }, ui.Mods { cmd: true, shift: true }, Msg.NextTab)
     v.key(ui.KeyIn.Char { ch: 114u32 }, ui.Mods { cmd: true }, Msg.RevealSelectedFile)
     v.key(ui.KeyIn.Up, ui.Mods {}, Msg.SelectPrevResult)
     v.key(ui.KeyIn.Down, ui.Mods {}, Msg.SelectNextResult)
-    v.key(ui.KeyIn.Escape, ui.Mods {}, if s.show_palette { Msg.CloseCommandPalette } else { Msg.CloseSidebarMenus })
+    v.key(ui.KeyIn.Escape, ui.Mods {}, Msg.CloseAllOverlays)
 
     let hover_tip = ""
     v.stack("app-stack", ui.Box { w: .Fill, h: .Fill }) { mut v =>
@@ -1884,6 +2148,15 @@ pub fn draw_app(s: AppState, mut v: ui.View<Msg>) {
         }
         if s.tpl_menu_idx.is_some() || s.tc_edit_idx.is_some() {
             draw_sidebar_popover_overlay(s, p, mut v)
+        }
+        if s.show_columns_menu {
+            draw_columns_menu_overlay(s, p, mut v)
+        }
+        if s.open_dropdown.is_some() {
+            draw_smart_dropdown_overlay(s, p, mut v)
+        }
+        if s.show_attr_picker {
+            draw_attr_picker_overlay(s, p, mut v)
         }
         if s.show_palette {
             draw_command_palette_overlay(s, p, mut v)
@@ -2705,12 +2978,12 @@ priv fn draw_path_breadcrumb_bar(s: AppState, p: Palette, mut v: ui.View<Msg>) {
 }
 
 priv fn draw_tab_bar(s: AppState, p: Palette, mut tip: str, mut v: ui.View<Msg>) {
-    let st_bar = v.style(ui.Style { bg: .Some(p.sidebar), pad: ui.Insets.xy(16.0, 5.0) })
+    let st_bar = v.style(ui.Style { bg: .Some(p.sidebar), pad: ui.Insets { left: 12.0, top: 6.0, right: 12.0, bottom: 0.0, specified: true } })
     let st_tab = v.style(ui.Style {
         bg: .Some(p.sidebar)
         hover_bg: .Some(p.sidebar_hover)
-        radius: 6.0
-        pad: ui.Insets.xy(10.0, 4.0)
+        radius: 7.0
+        pad: ui.Insets.xy(10.0, 6.0)
         animate: true
         transition: tr_layout()
     })
@@ -2719,34 +2992,91 @@ priv fn draw_tab_bar(s: AppState, p: Palette, mut tip: str, mut v: ui.View<Msg>)
         hover_bg: .Some(p.bg)
         border: .Some(p.border)
         border_w: 1.0
-        radius: 6.0
-        pad: ui.Insets.xy(10.0, 4.0)
-        shadow_blur: 2.0
+        radius: 7.0
+        shadow_blur: 4.0
         shadow_dy: 1.0
         shadow_alpha: 0.06
         animate: true
         transition: tr_layout()
     })
+    let st_accent = v.style(ui.Style { bg: .Some(p.tint_blue), radius: 2.0 })
+    let st_tab_inner = v.style(ui.Style { pad: ui.Insets.xy(10.0, 5.0) })
     let st_txt = v.style(ui.Style { color: .Some(p.muted_fg), font: font_small() })
     let st_txt_on = v.style(ui.Style { color: .Some(p.fg), font: font_small_medium() })
+    let st_badge = v.style(ui.Style { bg: .Some(p.muted), color: .Some(p.muted_fg), radius: 999.0, pad: ui.Insets.xy(5.5, 1.0), font: font_section() })
+    let st_badge_on = v.style(ui.Style { bg: .Some(p.highlight_bg), color: .Some(p.highlight_fg), radius: 999.0, pad: ui.Insets.xy(5.5, 1.0), font: font_section() })
     let st_x = v.style(ui.Style { bg: .Some(ui.Color.clear()), hover_bg: .Some(p.sidebar_active), color: .Some(p.muted_fg), radius: 4.0, pad: ui.Insets.xy(4.0, 1.0), font: font_section() })
     let st_add = v.style(style_btn_ghost(p, p.sidebar))
+    let st_div = v.style(ui.Style { bg: .Some(p.border) })
+    let st_clip = v.style(ui.Style { clip_children: true })
 
-    v.row("tab-bar", ui.Box { w: .Fill, gap: 6.0, align: .Center, style: st_bar }) { mut v =>
+    v.row("tab-bar", ui.Box { w: .Fill, gap: 4.0, align: .Center, style: st_bar }) { mut v =>
         for ti in 0..s.tabs.len() {
             let tab = s.tabs[ti]
             let is_on = ti == s.active_tab_idx
             let tlabel = if is_on { s.active_title.clone() } else { tab.title.clone() }
-            v.row("tab-${tab.id}", ui.Box { w: .Hug, gap: 6.0, align: .Center, style: if is_on { st_tab_on } else { st_tab } }) { mut v =>
-                v.on_click(Msg.SelectTab { idx: ti })
-                v.text("tab-t-${tab.id}", tlabel, if is_on { st_txt_on } else { st_txt })
-                if s.tabs.len() > 1u64 {
-                    v.button_styled("tab-x-${tab.id}", "×", st_x, Msg.CloseTab { idx: ti })
+            let cnt = if is_on { s.results.len() } else { tab.results.len() }
+            let show_cnt = if is_on { s.has_searched } else { tab.has_searched }
+            let ic = template_icon_name(tlabel)
+            let ic_col = if is_on { template_icon_color(tlabel, p) } else { p.muted_fg }
+            if is_on {
+                v.col("tab-${tab.id}", ui.Box { w: .Fill, max_w: 224.0, style: st_tab_on }) { mut v =>
+                    v.on_click(Msg.SelectTab { idx: ti })
+                    v.on_input { move ev =>
+                        match ev.kind {
+                            .Down { button: .Right, .. } => .Send(Msg.CloneTab { idx: ti })
+                            _ => .Pass
+                        }
+                    }
+                    v.rect("tab-acc-${tab.id}", ui.Box { w: .Fill, h: .Fixed { pt: 2.0 }, style: st_accent })
+                    v.row("tab-in-${tab.id}", ui.Box { w: .Fill, justify: .SpaceBetween, align: .Center, gap: 6.0, style: st_tab_inner }) { mut v =>
+                        v.row("tab-l-${tab.id}", ui.Box { w: .Fill, gap: 6.0, align: .Center, style: st_clip }) { mut v =>
+                            v.system_symbol("tab-ic-${tab.id}", ic, 12.5, 11.5, 1u8, .Color { color: ic_col })
+                            v.text_box("tab-t-${tab.id}", tlabel, .Hug, .Fixed { pt: 16.0 }, st_txt_on)
+                        }
+                        v.row("tab-r-${tab.id}", ui.Box { w: .Hug, gap: 4.0, align: .Center }) { mut v =>
+                            if show_cnt {
+                                v.text("tab-c-${tab.id}", "$cnt", st_badge_on)
+                            }
+                            if s.tabs.len() > 1u64 {
+                                v.button_styled("tab-x-${tab.id}", "×", st_x, Msg.CloseTab { idx: ti })
+                            }
+                        }
+                    }
+                }
+            } else {
+                v.row("tab-${tab.id}", ui.Box { w: .Fill, max_w: 200.0, justify: .SpaceBetween, align: .Center, gap: 6.0, style: st_tab }) { mut v =>
+                    v.on_click(Msg.SelectTab { idx: ti })
+                    v.on_input { move ev =>
+                        match ev.kind {
+                            .Down { button: .Right, .. } => .Send(Msg.CloneTab { idx: ti })
+                            _ => .Pass
+                        }
+                    }
+                    v.row("tab-l-${tab.id}", ui.Box { w: .Fill, gap: 6.0, align: .Center, style: st_clip }) { mut v =>
+                        v.system_symbol("tab-ic-${tab.id}", ic, 12.5, 11.5, 0u8, .Color { color: ic_col })
+                        v.text_box("tab-t-${tab.id}", tlabel, .Hug, .Fixed { pt: 16.0 }, st_txt)
+                    }
+                    v.row("tab-r-${tab.id}", ui.Box { w: .Hug, gap: 4.0, align: .Center }) { mut v =>
+                        if show_cnt {
+                            v.text("tab-c-${tab.id}", "$cnt", st_badge)
+                        }
+                        if s.tabs.len() > 1u64 {
+                            v.button_styled("tab-x-${tab.id}", "×", st_x, Msg.CloseTab { idx: ti })
+                        }
+                    }
+                }
+                if ti + 1u64 < s.tabs.len() && ti + 1u64 != s.active_tab_idx {
+                    v.rect("tab-d-${tab.id}", ui.Box { w: .Fixed { pt: 1.0 }, h: .Fixed { pt: 14.0 }, style: st_div })
                 }
             }
         }
-        draw_icon_btn("tab-add", "plus", p.muted_fg, "", st_add, st_txt, Msg.NewTab, mut v)
-        if v.hover_within(v.last_id()) { tip = "New search tab (⌘T)" }
+        v.row("tab-ctrls", ui.Box { w: .Hug, gap: 2.0, align: .Center, pad: ui.Insets { left: 4.0, top: 0.0, right: 0.0, bottom: 4.0, specified: true } }) { mut v =>
+            draw_icon_btn("tab-add", "plus", p.muted_fg, "", st_add, st_txt, Msg.NewTab, mut v)
+            if v.hover_within(v.last_id()) { tip = "New tab (⌘T)" }
+            draw_icon_btn("tab-dup", "plus.square.on.square", p.muted_fg, "", st_add, st_txt, Msg.CloneTab { idx: s.active_tab_idx }, mut v)
+            if v.hover_within(v.last_id()) { tip = "Clone active tab (⇧⌘T)" }
+        }
     }
     draw_hline(p, "tab-sep", mut v)
 }
@@ -2793,9 +3123,6 @@ priv fn draw_main_workspace(s: AppState, p: Palette, mut tip: str, mut v: ui.Vie
                         if !tip_path.is_empty() {
                             draw_folder_tooltip_overlay(tip_path, tip_excl, p, mut v)
                         }
-                        if s.show_columns_menu {
-                            draw_columns_menu_overlay(s, p, mut v)
-                        }
                     }
                 }
             }
@@ -2811,9 +3138,6 @@ priv fn draw_main_workspace(s: AppState, p: Palette, mut tip: str, mut v: ui.Vie
                 }
                 if !tip_path.is_empty() {
                     draw_folder_tooltip_overlay(tip_path, tip_excl, p, mut v)
-                }
-                if s.show_columns_menu {
-                    draw_columns_menu_overlay(s, p, mut v)
                 }
             }
         }
@@ -3160,21 +3484,33 @@ priv fn draw_rule_row(group_id: u64, rule: CriterionRule, conn: str, p: Palette,
             "$key_prefix-fld",
             "${rule.field.label()} ▾",
             st_sel,
-            Msg.CycleRuleField { group_id: group_id, rule_id: rule.id },
+            Msg.OpenDropdown { target: .RuleField { group_id: group_id, rule_id: rule.id } },
         )
         v.button_styled(
             "$key_prefix-op",
             "${rule.op.label()} ▾",
             st_sel,
-            Msg.CycleRuleOp { group_id: group_id, rule_id: rule.id },
+            Msg.OpenDropdown { target: .RuleOp { group_id: group_id, rule_id: rule.id } },
         )
-        v.field(
-            "$key_prefix-val",
-            rule.field.placeholder(),
-            rule.value,
-            ui.FieldSpec { h: .Fixed { pt: 30.0 }, style: st_field },
-        ) { move val => Msg.SetRuleValue { group_id: group_id, rule_id: rule.id, value: move val } }
-        v.on_key(ui.KeyIn.Enter, ui.Mods {}, Msg.RunSearch)
+        if rule.field is .Kind {
+            let kind_lbl = if rule.value.is_empty() { "Select kind... ▾" } else { "${rule.value} ▾" }
+            v.row("$key_prefix-kwrap", ui.Box { w: .Fill }) { mut v =>
+                v.button_styled(
+                    "$key_prefix-kbtn",
+                    kind_lbl,
+                    st_sel,
+                    Msg.OpenDropdown { target: .RuleKindVal { group_id: group_id, rule_id: rule.id } },
+                )
+            }
+        } else {
+            v.field(
+                "$key_prefix-val",
+                rule.field.placeholder(),
+                rule.value,
+                ui.FieldSpec { h: .Fixed { pt: 30.0 }, style: st_field },
+            ) { move val => Msg.SetRuleValue { group_id: group_id, rule_id: rule.id, value: move val } }
+            v.on_key(ui.KeyIn.Enter, ui.Mods {}, Msg.RunSearch)
+        }
         v.button_styled(
             "$key_prefix-rm",
             "×",
@@ -3264,7 +3600,7 @@ priv fn draw_scopes_and_filter_bar(s: AppState, p: Palette, mut tip: str, mut v:
         if s.show_post_filter || !s.post_filter.pattern.is_empty() {
             let st_pf_sel = v.style(style_btn_outline(p))
             v.row("post-filter-row", ui.Box { gap: 6.0, align: .Center }) { mut v =>
-                v.button_styled("pf-mode", "${s.post_filter.mode.label()} ▾", st_pf_sel, Msg.CyclePostFilterMode)
+                v.button_styled("pf-mode", "${s.post_filter.mode.label()} ▾", st_pf_sel, Msg.OpenDropdown { target: .PostFilterMode })
                 if v.is_hovered(v.last_id()) { tip = "Switch result filter mode" }
                 v.field(
                     "pf-pat",
@@ -3287,21 +3623,23 @@ priv fn find_column_index(cols: Vec<TableColumn>, k: ColumnKind) -> Option<u64> 
 }
 
 priv fn draw_columns_menu_overlay(s: AppState, p: Palette, mut v: ui.View<Msg>) {
+    let right_pad: f32 = if s.show_preview_pane { s.preview_w + 18.0 } else { 18.0 }
+    let top_pad: f32 = if s.filters_on_left { 174.0 } else { 290.0 }
     let st_wrap = v.style(ui.Style {
-        pad: ui.Insets { left: 0.0, top: 34.0, right: 14.0, bottom: 0.0, specified: true }
+        pad: ui.Insets { left: 0.0, top: top_pad, right: right_pad, bottom: 0.0, specified: true }
         overlay: true
     })
     let st_card = v.style(ui.Style {
-        bg: .Some(ui.Color.with_alpha(p.bg, 0.96))
+        bg: .Some(ui.Color.with_alpha(p.bg, 0.97))
         border: .Some(p.border)
         border_w: 1.0
         radius: 10.0
         pad: ui.Insets.all(6.0)
-        shadow_blur: 16.0
-        shadow_dy: 6.0
-        shadow_alpha: 0.16
+        shadow_blur: 20.0
+        shadow_dy: 8.0
+        shadow_alpha: 0.20
         overlay: true
-        frost: 0.78
+        frost: 0.82
         animate: true
         fade_enter: true
         fade_exit: true
@@ -3312,7 +3650,7 @@ priv fn draw_columns_menu_overlay(s: AppState, p: Palette, mut v: ui.View<Msg>) 
         bg: .Some(ui.Color.clear())
         hover_bg: .Some(p.accent_hover)
         radius: 6.0
-        pad: ui.Insets.xy(8.0, 5.0)
+        pad: ui.Insets.xy(8.0, 5.5)
         overlay: true
         animate: true
         transition: tr_micro()
@@ -3327,58 +3665,228 @@ priv fn draw_columns_menu_overlay(s: AppState, p: Palette, mut v: ui.View<Msg>) 
     let st_reset_txt = v.style(ui.Style { color: .Some(p.highlight_fg), font: font_small_medium(), overlay: true })
     let st_txt = v.style(ui.Style { color: .Some(p.fg), font: font_small(), overlay: true })
     let st_txt_dim = v.style(ui.Style { color: .Some(p.muted_fg), font: font_small(), overlay: true })
-    let st_arr = v.style(ui.Style {
-        bg: .Some(ui.Color.clear())
-        hover_bg: .Some(p.sidebar_active)
-        color: .Some(p.muted_fg)
-        radius: 4.0
-        pad: ui.Insets.xy(4.0, 2.0)
-        font: font_section()
-        overlay: true
-    })
+    let st_sec = v.style(ui.Style { color: .Some(p.muted_fg), font: font_section(), pad: ui.Insets.xy(8.0, 3.0), overlay: true })
     let st_sep = v.style(ui.Style { bg: .Some(p.border), overlay: true })
-
-    let all_kinds = all_column_kinds()
     let st_cm_bg = v.style(ui.Style { bg: .Some(ui.Color.clear()), overlay: true })
+
     v.stack("cols-menu-stack", ui.Box { w: .Fill, h: .Fill }) { mut v =>
         v.col("cols-menu-bg", ui.Box { w: .Fill, h: .Fill, style: st_cm_bg }) { mut v =>
             v.on_click(Msg.CloseColumnsMenu)
         }
         v.col("cols-menu-layer", ui.Box { w: .Fill, h: .Hug, align: .End, style: st_wrap }) { mut v =>
-        v.col("cols-menu-card", ui.Box { w: .Fixed { pt: 224.0 }, gap: 2.0, style: st_card }) { mut v =>
-            v.row("cm-reset", ui.Box { w: .Fill, justify: .SpaceBetween, align: .Center, style: st_reset }) { mut v =>
-                v.on_click(Msg.ResetColumns)
-                v.text("cm-reset-t", "Auto-Size Columns", st_reset_txt)
-                v.button_styled("cm-close", "×", st_arr, Msg.CloseColumnsMenu)
-            }
-            v.rect("cm-sep", ui.Box { w: .Fill, h: .Fixed { pt: 1.0 }, style: st_sep })
-            for ki in 0..all_kinds.len() {
-                let k = all_kinds[ki]
-                let active_ix = find_column_index(s.columns, k)
-                let is_on = active_ix.is_some()
-                let is_name = k is .Name
-                v.row("cm-row-$ki", ui.Box { w: .Fill, justify: .SpaceBetween, align: .Center, style: st_row }) { mut v =>
-                    v.on_click(Msg.ToggleColumn { kind: k })
-                    v.row("cm-l-$ki", ui.Box { w: .Hug, gap: 8.0, align: .Center }) { mut v =>
-                        if is_on {
-                            v.icon(
-                                "cm-ck-$ki",
-                                "checkmark",
-                                ui.Size { w: 12.0, h: 12.0 },
-                                ui.IconSpec { kind: .Symbol, weight: 2u8, pt_size: 11.0, tint: .Color { color: if is_name { p.muted_fg } else { p.tint_blue } }, overlay: true },
-                            )
-                        } else {
-                            v.spacer("cm-sp-$ki", .Fixed { pt: 12.0 }, .Fixed { pt: 12.0 })
-                        }
-                        v.text("cm-tx-$ki", k.label(), if is_name { st_txt_dim } else { st_txt })
-                    }
-                    if active_ix is .Some(ci) {
-                        v.row("cm-mv-$ki", ui.Box { w: .Hug, gap: 2.0, align: .Center }) { mut v =>
-                            if ci > 0u64 {
-                                v.button_styled("cm-lbtn-$ki", "←", st_arr, Msg.MoveColumn { idx: ci, dir: -1i8 })
+            v.col("cols-menu-card", ui.Box { w: .Fixed { pt: 236.0 }, gap: 2.0, style: st_card }) { mut v =>
+                v.row("cm-reset", ui.Box { w: .Fill, justify: .SpaceBetween, align: .Center, style: st_reset }) { mut v =>
+                    v.on_click(Msg.ResetColumns)
+                    v.text("cm-reset-t", "Auto-Size Columns", st_reset_txt)
+                    v.icon("cm-r-ic", "arrow.left.and.right", ui.Size { w: 12.0, h: 12.0 }, ui.IconSpec { kind: .Symbol, weight: 2u8, pt_size: 11.0, tint: .Color { color: p.highlight_fg }, overlay: true })
+                }
+                v.rect("cm-sep", ui.Box { w: .Fill, h: .Fixed { pt: 1.0 }, style: st_sep })
+                v.text("cm-drag-lbl", "Drag to reorder", st_sec)
+                // Active columns (draggable up/down to reorder, click to toggle off)
+                for ci in 0..s.columns.len() {
+                    let k = s.columns[ci].kind
+                    let is_name = k is .Name
+                    v.row("cm-act-$ci", ui.Box { w: .Fill, justify: .SpaceBetween, align: .Center, style: st_row }) { mut v =>
+                        v.on_click(Msg.ToggleColumn { kind: k })
+                        v.on_drag { ev =>
+                            match ev.kind {
+                                .Move => .Some(Msg.DragMenuColumn { idx: ci, dy: ev.dy, ended: false })
+                                .End => .Some(Msg.DragMenuColumn { idx: ci, dy: ev.dy, ended: true })
+                                .Cancel => .Some(Msg.DragMenuColumn { idx: ci, dy: ev.dy, ended: true })
+                                .Start => .None
                             }
-                            if ci + 1u64 < s.columns.len() {
-                                v.button_styled("cm-rbtn-$ki", "→", st_arr, Msg.MoveColumn { idx: ci, dir: 1i8 })
+                        }
+                        v.row("cm-al-$ci", ui.Box { w: .Hug, gap: 8.0, align: .Center }) { mut v =>
+                            v.icon("cm-ck-$ci", "checkmark", ui.Size { w: 12.0, h: 12.0 }, ui.IconSpec { kind: .Symbol, weight: 2u8, pt_size: 11.0, tint: .Color { color: if is_name { p.muted_fg } else { p.tint_blue } }, overlay: true })
+                            v.text("cm-tx-$ci", k.label(), if is_name { st_txt_dim } else { st_txt })
+                        }
+                        v.icon("cm-grip-$ci", "line.3.horizontal", ui.Size { w: 12.0, h: 12.0 }, ui.IconSpec { kind: .Symbol, weight: 1u8, pt_size: 11.0, tint: .Color { color: p.muted_fg }, overlay: true })
+                    }
+                }
+                v.rect("cm-sep2", ui.Box { w: .Fill, h: .Fixed { pt: 1.0 }, style: st_sep })
+                // Unchecked columns in menu
+                for mi in 0..s.menu_columns.len() {
+                    let k = s.menu_columns[mi]
+                    if find_column_index(s.columns, k).is_some() { continue }
+                    v.row("cm-off-$mi", ui.Box { w: .Fill, justify: .SpaceBetween, align: .Center, style: st_row }) { mut v =>
+                        v.on_click(Msg.ToggleColumn { kind: k })
+                        v.row("cm-ol-$mi", ui.Box { w: .Hug, gap: 8.0, align: .Center }) { mut v =>
+                            v.spacer("cm-sp-$mi", .Fixed { pt: 12.0 }, .Fixed { pt: 12.0 })
+                            v.text("cm-otx-$mi", k.label(), st_txt)
+                        }
+                    }
+                }
+                v.rect("cm-sep3", ui.Box { w: .Fill, h: .Fixed { pt: 1.0 }, style: st_sep })
+                v.row("cm-more", ui.Box { w: .Fill, justify: .SpaceBetween, align: .Center, style: st_row }) { mut v =>
+                    v.on_click(Msg.OpenAttrPicker)
+                    v.row("cm-more-l", ui.Box { w: .Hug, gap: 8.0, align: .Center }) { mut v =>
+                        v.icon("cm-more-ic", "plus.circle", ui.Size { w: 13.0, h: 13.0 }, ui.IconSpec { kind: .Symbol, weight: 1u8, pt_size: 12.0, tint: .Color { color: p.tint_blue }, overlay: true })
+                        v.text("cm-more-tx", "More Columns...", st_reset_txt)
+                    }
+                }
+            }
+        }
+    }
+}
+
+priv fn draw_smart_dropdown_overlay(s: AppState, p: Palette, mut v: ui.View<Msg>) {
+    let target = match s.open_dropdown {
+        .Some(t) => t
+        .None => { return }
+    }
+    let st_bg = v.style(ui.Style { bg: .Some(ui.Color.srgb(0u8, 0u8, 0u8, 0.08)), overlay: true, fade_enter: true, fade_exit: true })
+    let left_pad: f32 = if s.filters_on_left { s.sidebar_w + 22.0 } else { s.sidebar_w + 74.0 }
+    let top_pad: f32 = if s.filters_on_left { 200.0 } else { 196.0 }
+    let st_wrap = v.style(ui.Style {
+        pad: ui.Insets { left: left_pad, top: top_pad, right: 0.0, bottom: 0.0, specified: true }
+        overlay: true
+    })
+    let st_card = v.style(ui.Style {
+        bg: .Some(ui.Color.with_alpha(p.bg, 0.97))
+        border: .Some(p.border)
+        border_w: 1.0
+        radius: 10.0
+        pad: ui.Insets.all(6.0)
+        shadow_blur: 22.0
+        shadow_dy: 8.0
+        shadow_alpha: 0.22
+        overlay: true
+        frost: 0.84
+        animate: true
+        fade_enter: true
+        fade_exit: true
+        group_opacity: true
+        transition: tr_overlay()
+    })
+    let st_in = v.style(ui.Style { bg: .Some(p.surface_subtle), color: .Some(p.fg), border: .Some(p.border), border_w: 1.0, radius: 6.0, pad: ui.Insets.xy(8.0, 5.0), font: font_small(), overlay: true })
+    let st_row = v.style(ui.Style {
+        bg: .Some(ui.Color.clear())
+        hover_bg: .Some(p.accent_hover)
+        radius: 6.0
+        pad: ui.Insets.xy(8.0, 6.0)
+        overlay: true
+        animate: true
+        transition: tr_micro()
+    })
+    let st_txt = v.style(ui.Style { color: .Some(p.fg), font: font_small_medium(), overlay: true })
+    let st_sub = v.style(ui.Style { color: .Some(p.muted_fg), font: font_section(), overlay: true })
+    let st_sep = v.style(ui.Style { bg: .Some(p.border), overlay: true })
+    let q = ascii_lower(s.dropdown_query.trim())
+
+    v.stack("dd-stack", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        v.col("dd-bg", ui.Box { w: .Fill, h: .Fill, style: st_bg }) { mut v =>
+            v.on_click(Msg.CloseDropdown)
+        }
+        v.col("dd-wrap", ui.Box { w: .Fill, h: .Hug, align: .Start, style: st_wrap }) { mut v =>
+            v.col("dd-card", ui.Box { w: .Fixed { pt: 276.0 }, gap: 4.0, style: st_card }) { mut v =>
+                v.row("dd-search", ui.Box { w: .Fill, gap: 6.0, align: .Center, pad: ui.Insets.xy(2.0, 2.0) }) { mut v =>
+                    v.icon("dd-sic", "magnifyingglass", ui.Size { w: 13.0, h: 13.0 }, ui.IconSpec { kind: .Symbol, weight: 1u8, pt_size: 12.0, tint: .Color { color: p.muted_fg }, overlay: true })
+                    v.field("dd-in", "Search options...", s.dropdown_query, ui.FieldSpec { h: .Fixed { pt: 26.0 }, style: st_in }) { move val =>
+                        Msg.SetDropdownQuery { value: move val }
+                    }
+                }
+                v.rect("dd-sep", ui.Box { w: .Fill, h: .Fixed { pt: 1.0 }, style: st_sep })
+                v.scroll("dd-list", ui.Box { w: .Fill, h: .Fixed { pt: 224.0 }, gap: 2.0 }) { mut v =>
+                    match target {
+                        .RuleField { group_id, rule_id } => {
+                            let fields: Vec<(CriterionField, str)> = [
+                                (.Name, "Filename or display name"),
+                                (.TextContent, "Words inside document text"),
+                                (.Kind, "Video, image, PDF, audio, folder"),
+                                (.Extension, "File suffix like pdf, mp4, md"),
+                                (.Tag, "Finder color or custom tag"),
+                                (.ModifiedDate, "Date contents last changed"),
+                                (.FileSizeKb, "Size in kilobytes"),
+                                (.AnyAttribute, "Any Spotlight metadata field"),
+                            ]
+                            for fi in 0..fields.len() {
+                                let (f, desc) = fields[fi]
+                                let lbl = f.label()
+                                if !q.is_empty() && !ascii_lower(lbl).contains(q) && !ascii_lower(desc).contains(q) { continue }
+                                v.row("ddf-$fi", ui.Box { w: .Fill, justify: .SpaceBetween, align: .Center, style: st_row }) { mut v =>
+                                    v.on_click(Msg.PickRuleField { group_id: group_id, rule_id: rule_id, field: f })
+                                    v.col("ddfc-$fi", ui.Box { w: .Fill, gap: 1.0 }) { mut v =>
+                                        v.text("ddft-$fi", lbl, st_txt)
+                                        v.text("ddfd-$fi", desc, st_sub)
+                                    }
+                                }
+                            }
+                        }
+                        .RuleOp { group_id, rule_id } => {
+                            let ops: Vec<RelOp> = [
+                                .Contains,
+                                .Is,
+                                .IsNot,
+                                .BeginsWith,
+                                .EndsWith,
+                                .WithinLastDays,
+                                .GreaterThan,
+                                .LessThan,
+                            ]
+                            for oi in 0..ops.len() {
+                                let o = ops[oi]
+                                let lbl = o.label()
+                                if !q.is_empty() && !ascii_lower(lbl).contains(q) { continue }
+                                v.row("ddo-$oi", ui.Box { w: .Fill, justify: .SpaceBetween, align: .Center, style: st_row }) { mut v =>
+                                    v.on_click(Msg.PickRuleOp { group_id: group_id, rule_id: rule_id, op: o })
+                                    v.text("ddot-$oi", lbl, st_txt)
+                                }
+                            }
+                        }
+                        .RuleKindVal { group_id, rule_id } => {
+                            let kinds: Vec<(str, str, str)> = [
+                                ("video", "Movies & clips (mp4, mov, webm)", "film"),
+                                ("image", "Photos & graphics (png, jpg, heic)", "photo"),
+                                ("pdf", "PDF documents", "doc.richtext"),
+                                ("audio", "Music & recordings (mp3, wav, m4a)", "waveform"),
+                                ("document", "Word, Pages, Markdown, RTF", "doc.text"),
+                                ("folder", "Directories", "folder"),
+                                ("archive", "Zip, tar, gzip archives", "archivebox"),
+                                ("presentation", "Keynote & PowerPoint decks", "play.rectangle"),
+                                ("spreadsheet", "Excel, Numbers, CSV", "tablecells"),
+                                ("font", "TTF, OTF, WOFF fonts", "textformat"),
+                                ("code", "Source code files", "chevron.left.forwardslash.chevron.right"),
+                                ("application", "macOS .app bundles", "app.dashed"),
+                            ]
+                            for ki in 0..kinds.len() {
+                                let (kv_r, kdesc, kic) = kinds[ki]
+                                let kv = kv_r.clone()
+                                if !q.is_empty() && !ascii_lower(kv).contains(q) && !ascii_lower(kdesc).contains(q) { continue }
+                                v.row("ddk-$ki", ui.Box { w: .Fill, gap: 8.0, align: .Center, style: st_row }) { mut v =>
+                                    v.on_click(Msg.PickRuleValue { group_id: group_id, rule_id: rule_id, value: kv.clone() })
+                                    v.icon("ddkic-$ki", kic, ui.Size { w: 14.0, h: 14.0 }, ui.IconSpec { kind: .Symbol, weight: 1u8, pt_size: 13.0, tint: .Color { color: p.tint_blue }, overlay: true })
+                                    v.col("ddkc-$ki", ui.Box { w: .Fill, gap: 1.0 }) { mut v =>
+                                        v.text("ddkt-$ki", kv, st_txt)
+                                        v.text("ddkd-$ki", kdesc, st_sub)
+                                    }
+                                }
+                            }
+                            if !q.is_empty() {
+                                let custom = s.dropdown_query.trim()
+                                v.row("ddk-custom", ui.Box { w: .Fill, gap: 8.0, align: .Center, style: st_row }) { mut v =>
+                                    v.on_click(Msg.PickRuleValue { group_id: group_id, rule_id: rule_id, value: custom.clone() })
+                                    v.text("ddk-ct", "Use \"$custom\"", st_txt)
+                                }
+                            }
+                        }
+                        .PostFilterMode => {
+                            let modes: Vec<(PostFilterMode, str)> = [
+                                (.Contains, "Filename or path includes text"),
+                                (.Excludes, "Hide rows matching text"),
+                                (.RegexInclude, "Match regular expression"),
+                                (.RegexExclude, "Exclude regular expression"),
+                            ]
+                            for mi in 0..modes.len() {
+                                let (m, desc) = modes[mi]
+                                let lbl = m.label()
+                                if !q.is_empty() && !ascii_lower(lbl).contains(q) && !ascii_lower(desc).contains(q) { continue }
+                                v.row("ddm-$mi", ui.Box { w: .Fill, gap: 1.0, style: st_row }) { mut v =>
+                                    v.on_click(Msg.PickPostFilterMode { mode: m })
+                                    v.col("ddmc-$mi", ui.Box { w: .Fill, gap: 1.0 }) { mut v =>
+                                        v.text("ddmt-$mi", lbl, st_txt)
+                                        v.text("ddmd-$mi", desc, st_sub)
+                                    }
+                                }
                             }
                         }
                     }
@@ -3386,6 +3894,101 @@ priv fn draw_columns_menu_overlay(s: AppState, p: Palette, mut v: ui.View<Msg>) 
             }
         }
     }
+}
+
+priv fn draw_attr_picker_overlay(s: AppState, p: Palette, mut v: ui.View<Msg>) {
+    let st_bg = v.style(ui.Style { bg: .Some(ui.Color.srgb(0u8, 0u8, 0u8, 0.24)), overlay: true, fade_enter: true, fade_exit: true })
+    let st_wrap = v.style(ui.Style { pad: ui.Insets { left: 0.0, top: 76.0, right: 0.0, bottom: 0.0, specified: true }, overlay: true })
+    let st_card = v.style(ui.Style {
+        bg: .Some(ui.Color.with_alpha(p.bg, 0.98))
+        border: .Some(p.border)
+        border_w: 1.0
+        radius: 12.0
+        pad: ui.Insets.all(14.0)
+        shadow_blur: 32.0
+        shadow_dy: 12.0
+        shadow_alpha: 0.28
+        overlay: true
+        frost: 0.86
+        animate: true
+        fade_enter: true
+        fade_exit: true
+        group_opacity: true
+        transition: tr_overlay()
+    })
+    let st_title = v.style(ui.Style { color: .Some(p.fg), font: font_title(), overlay: true })
+    let st_in = v.style(ui.Style { bg: .Some(p.surface_subtle), color: .Some(p.fg), border: .Some(p.border), border_w: 1.0, radius: 6.0, pad: ui.Insets.xy(8.0, 5.0), font: font_small(), overlay: true })
+    let st_th = v.style(ui.Style { bg: .Some(p.sidebar), pad: ui.Insets.xy(10.0, 6.0), radius: 6.0, overlay: true })
+    let st_th_txt = v.style(ui.Style { color: .Some(p.muted_fg), font: font_section(), overlay: true })
+    let st_row = v.style(ui.Style { bg: .Some(p.bg), hover_bg: .Some(p.accent_hover), pad: ui.Insets.xy(10.0, 7.0), overlay: true })
+    let st_row_alt = v.style(ui.Style { bg: .Some(p.row_alt), hover_bg: .Some(p.accent_hover), pad: ui.Insets.xy(10.0, 7.0), overlay: true })
+    let st_name = v.style(ui.Style { color: .Some(p.fg), font: font_small_medium(), overlay: true })
+    let st_desc = v.style(ui.Style { color: .Some(p.muted_fg), font: font_small(), overlay: true })
+    let st_btn = v.style(style_btn_outline(p))
+    let st_prim = v.style(style_btn_primary(p))
+    let st_sep = v.style(ui.Style { bg: .Some(p.border), overlay: true })
+    let st_clip = v.style(ui.Style { clip_children: true, overlay: true })
+    let q = ascii_lower(s.attr_picker_query.trim())
+    let all_k = all_column_kinds()
+
+    v.stack("attr-stack", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        v.col("attr-bg", ui.Box { w: .Fill, h: .Fill, style: st_bg }) { mut v =>
+            v.on_click(Msg.CloseAttrPicker)
+        }
+        v.col("attr-wrap", ui.Box { w: .Fill, h: .Hug, align: .Center, style: st_wrap }) { mut v =>
+            v.col("attr-card", ui.Box { w: .Fixed { pt: 680.0 }, gap: 10.0, style: st_card }) { mut v =>
+                v.row("attr-top", ui.Box { w: .Fill, justify: .SpaceBetween, align: .Center }) { mut v =>
+                    v.text("attr-title", "Select column attributes", st_title)
+                    v.row("attr-search", ui.Box { w: .Fixed { pt: 220.0 }, gap: 6.0, align: .Center }) { mut v =>
+                        v.field("attr-in", "Search attributes...", s.attr_picker_query, ui.FieldSpec { h: .Fixed { pt: 28.0 }, style: st_in }) { move val =>
+                            Msg.SetAttrPickerQuery { value: move val }
+                        }
+                    }
+                }
+                v.row("attr-th", ui.Box { w: .Fill, gap: 10.0, align: .Center, style: st_th }) { mut v =>
+                    v.col("ath-1", ui.Box { w: .Fixed { pt: 168.0 } }) { mut v => v.text("ath-1t", "Name", st_th_txt) }
+                    v.col("ath-2", ui.Box { w: .Fill }) { mut v => v.text("ath-2t", "Description", st_th_txt) }
+                    v.col("ath-3", ui.Box { w: .Fixed { pt: 64.0 }, align: .Center }) { mut v => v.text("ath-3t", "In Menu", st_th_txt) }
+                }
+                v.scroll("attr-list", ui.Box { w: .Fill, h: .Fixed { pt: 340.0 } }) { mut v =>
+                    let shown: u64 = 0u64
+                    for ai in 0..all_k.len() {
+                        let k = all_k[ai]
+                        let lbl = k.label()
+                        let desc = k.description()
+                        if !q.is_empty() && !ascii_lower(lbl).contains(q) && !ascii_lower(desc).contains(q) { continue }
+                        let in_menu = false
+                        for mk in s.menu_columns {
+                            if mk == k { in_menu = true }
+                        }
+                        let is_alt = (shown % 2u64) == 1u64
+                        shown += 1u64
+                        v.row("ar-$ai", ui.Box { w: .Fill, gap: 10.0, align: .Center, style: if is_alt { st_row_alt } else { st_row } }) { mut v =>
+                            v.on_click(Msg.ToggleMenuColumn { kind: k })
+                            v.row("ar-n-$ai", ui.Box { w: .Fixed { pt: 168.0 }, style: st_clip }) { mut v =>
+                                v.text_box("ar-nt-$ai", lbl, .Hug, .Fixed { pt: 18.0 }, st_name)
+                            }
+                            v.row("ar-d-$ai", ui.Box { w: .Fill, style: st_clip }) { mut v =>
+                                v.text_box("ar-dt-$ai", desc, .Hug, .Fixed { pt: 18.0 }, st_desc)
+                            }
+                            v.row("ar-c-$ai", ui.Box { w: .Fixed { pt: 64.0 }, justify: .Center, align: .Center }) { mut v =>
+                                v.icon(
+                                    "ar-ck-$ai",
+                                    if in_menu { "checkmark.square.fill" } else { "square" },
+                                    ui.Size { w: 16.0, h: 16.0 },
+                                    ui.IconSpec { kind: .Symbol, weight: 1u8, pt_size: 15.0, tint: .Color { color: if in_menu { p.tint_blue } else { p.muted_fg } }, overlay: true },
+                                )
+                            }
+                        }
+                    }
+                }
+                v.rect("attr-sep", ui.Box { w: .Fill, h: .Fixed { pt: 1.0 }, style: st_sep })
+                v.row("attr-foot", ui.Box { w: .Fill, justify: .SpaceBetween, align: .Center }) { mut v =>
+                    v.button_styled("attr-rst", "Reset Default Menu", st_btn, Msg.ResetMenuColumns)
+                    v.button_styled("attr-ok", "Done", st_prim, Msg.CloseAttrPicker)
+                }
+            }
+        }
     }
 }
 
@@ -3478,6 +4081,32 @@ priv fn draw_result_cell(item: SearchResult, col: TableColumn, home: str, p: Pal
             }
             if v.hover_within(v.last_id()) && v.measure_text(tstr, font_small()) > col.width - 6.0 {
                 tip = move tstr
+            }
+        }
+        _ => {
+            let raw_v = match col.kind {
+                .Authors => item.authors.clone()
+                .Dimensions => item.dims.clone()
+                .Duration => item.duration.clone()
+                .Pages => item.pages.clone()
+                .Title => item.title.clone()
+                .Creator => item.creator.clone()
+                .WhereFrom => item.where_from.clone()
+                .Codecs => item.codecs.clone()
+                .AudioBitRate => item.audio_bitrate.clone()
+                .VideoBitRate => item.video_bitrate.clone()
+                .ColorSpace => item.color_space.clone()
+                .CameraModel => item.camera_model.clone()
+                .Keywords => item.keywords.clone()
+                .Comment => item.comment.clone()
+                _ => ""
+            }
+            let disp = if raw_v.is_empty() { "—" } else { raw_v.clone() }
+            v.row(key, ui.Box { w: .Fixed { pt: col.width }, h: .Fixed { pt: 20.0 }, align: .Center, style: st_clip }) { mut v =>
+                v.text_box("$key-t", disp, .Hug, .Fixed { pt: 18.0 }, st_val)
+            }
+            if v.hover_within(v.last_id()) && !raw_v.is_empty() && v.measure_text(raw_v, font_small()) > col.width - 6.0 {
+                tip = move raw_v
             }
         }
     }
@@ -3869,8 +4498,11 @@ priv fn draw_preview_pane(s: AppState, p: Palette, mut tip: str, mut v: ui.View<
             }
             draw_hline(p, "pv-top-sep", mut v)
 
+            let st_pv_pclip = v.style(ui.Style { clip_children: true })
             v.col("pv-body", ui.Box { w: .Fill, h: .Fill, gap: 10.0, style: st_pv_body }) { mut v =>
-                v.text("pv-path", short_path, st_path)
+                v.col("pv-path-box", ui.Box { w: .Fill, h: .Fixed { pt: 32.0 }, style: st_pv_pclip }) { mut v =>
+                    v.text("pv-path", short_path, st_path)
+                }
                 let st_pv_del = v.style(ui.Style {
                     bg: .Some(p.badge_excl_bg)
                     hover_bg: .Some(p.badge_excl_bg)
