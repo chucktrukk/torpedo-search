@@ -192,6 +192,7 @@ pub struct CriteriaGroup {
     pub bool_op: BoolOp = .All
     pub rules: Vec<CriterionRule> = []
     pub subgroups: Vec<CriteriaGroup> = []
+    pub after_rule_id: u64 = 0u64
 }
 
 @derive(Copy, Eq, Show, std.Json)

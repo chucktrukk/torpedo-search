@@ -71,7 +71,7 @@ pub enum Msg {
     AddRootRule
     AddRuleAfter { group_id: u64, rule_id: u64 }
     AddSubgroup
-    AddSubgroupAfter { rule_id: u64 }
+    AddSubgroupAfter { group_id: u64, rule_id: u64 }
     RemoveSubgroup { group_id: u64 }
     SetSubgroupBoolOp { group_id: u64, op: BoolOp }
     CycleSubgroupBoolOp { group_id: u64 }
@@ -1118,26 +1118,60 @@ pub fn reduce_pure(mut s: AppState, move msg: Msg) -> u8 {
             recompute_query_preview(mut s)
             0u8
         }
-        .AddSubgroupAfter { rule_id } => {
+        .AddSubgroupAfter { group_id, rule_id } => {
             let gid = alloc_id(mut s)
             let rid = alloc_id(mut s)
             let next_op = if s.root_group.bool_op is .All { BoolOp.Any } else { BoolOp.All }
-            let new_sub = CriteriaGroup {
-                id: gid
-                bool_op: next_op
-                rules: [CriterionRule { id: rid, field: .Name, op: .Contains, value: "" }]
-                subgroups: []
-            }
-            // Insert new subgroup at the top if triggered from the first root rule, else append cleanly
-            let out: Vec<CriteriaGroup> = []
-            if !s.root_group.rules.is_empty() && s.root_group.rules[0].id == rule_id {
-                out.push(move new_sub)
-                for g in s.root_group.subgroups { out.push(g.clone()) }
+            if group_id == s.root_group.id {
+                let new_sub = CriteriaGroup {
+                    id: gid
+                    bool_op: next_op
+                    rules: [CriterionRule { id: rid, field: .Name, op: .Contains, value: "" }]
+                    subgroups: []
+                    after_rule_id: rule_id
+                }
+                // Insert right before any existing subgroups anchored to this same rule so it appears immediately underneath the clicked row
+                let out: Vec<CriteriaGroup> = []
+                let inserted = false
+                for g in s.root_group.subgroups {
+                    if !inserted && g.after_rule_id == rule_id {
+                        out.push(new_sub.clone())
+                        inserted = true
+                    }
+                    out.push(g.clone())
+                }
+                if !inserted { out.push(move new_sub) }
+                s.root_group.subgroups = move out
             } else {
-                for g in s.root_group.subgroups { out.push(g.clone()) }
-                out.push(move new_sub)
+                // Clicked ☰ on a subgroup header or inside a subgroup: insert immediately after that subgroup
+                let out: Vec<CriteriaGroup> = []
+                let inserted = false
+                for g in s.root_group.subgroups {
+                    let match_g = g.id == group_id
+                    let anchor = g.after_rule_id
+                    out.push(g.clone())
+                    if match_g && !inserted {
+                        out.push(CriteriaGroup {
+                            id: gid
+                            bool_op: next_op
+                            rules: [CriterionRule { id: rid, field: .Name, op: .Contains, value: "" }]
+                            subgroups: []
+                            after_rule_id: anchor
+                        })
+                        inserted = true
+                    }
+                }
+                if !inserted {
+                    out.push(CriteriaGroup {
+                        id: gid
+                        bool_op: next_op
+                        rules: [CriterionRule { id: rid, field: .Name, op: .Contains, value: "" }]
+                        subgroups: []
+                        after_rule_id: 0u64
+                    })
+                }
+                s.root_group.subgroups = move out
             }
-            s.root_group.subgroups = move out
             recompute_query_preview(mut s)
             0u8
         }
@@ -1171,9 +1205,15 @@ pub fn reduce_pure(mut s: AppState, move msg: Msg) -> u8 {
         }
         .AddRuleToSubgroup { group_id } => {
             let rid = alloc_id(mut s)
+            let fresh = CriterionRule { id: rid, field: .Name, op: .Contains, value: "" }
             for i in 0..s.root_group.subgroups.len() {
                 if s.root_group.subgroups[i].id == group_id {
-                    s.root_group.subgroups[i].rules.push(CriterionRule { id: rid, field: .Name, op: .Contains, value: "" })
+                    // Insert directly under the subgroup header row (index 0)
+                    let out: Vec<CriterionRule> = [fresh.clone()]
+                    for r in s.root_group.subgroups[i].rules {
+                        out.push(r.clone())
+                    }
+                    s.root_group.subgroups[i].rules = move out
                 }
             }
             recompute_query_preview(mut s)
@@ -3843,10 +3883,21 @@ priv fn draw_bool_segment(
     }
 }
 
-priv fn draw_criteria_builder(s: AppState, p: Palette, mut v: ui.View<Msg>) {
-    let h_pad: f32 = if s.filters_on_left { 12.0 } else { 20.0 }
-    let st_wrap = v.style(ui.Style { pad: ui.Insets { left: h_pad, top: 8.0, right: h_pad, bottom: 8.0, specified: true } })
-    let st_sec = v.style(ui.Style { color: .Some(p.muted_fg), font: font_section() })
+priv fn root_has_rule_id(rules: Vec<CriterionRule>, id: u64) -> bool {
+    if id == 0u64 { return false }
+    for r in rules {
+        if r.id == id { return true }
+    }
+    false
+}
+
+priv fn draw_subgroup_block(
+    s: AppState,
+    sub: CriteriaGroup,
+    gi: u64,
+    p: Palette,
+    mut v: ui.View<Msg>,
+) {
     let st_hdr_txt = v.style(ui.Style { color: .Some(p.muted_fg), font: font_small() })
     let st_op_pill = v.style(style_btn_outline(p))
     let st_op_pill_tx = v.style(ui.Style { color: .Some(p.fg), font: font_small_medium() })
@@ -3862,69 +3913,84 @@ priv fn draw_criteria_builder(s: AppState, p: Palette, mut v: ui.View<Msg>) {
         transition: tr_micro()
     })
     let st_div = v.style(ui.Style { bg: .Some(p.border) })
+    let sub_lbl = match sub.bool_op {
+        .All => "All"
+        .Any => "Any"
+        .None => "None"
+    }
+    let rail_col = match sub.bool_op {
+        .All => p.border
+        .Any => p.tint_amber
+        .None => p.tint_red
+    }
+    let st_rail = v.style(ui.Style { bg: .Some(rail_col), radius: 999.0 })
+
+    v.col("sub-$gi", ui.Box { w: .Fill, gap: 5.0, pad: ui.Insets { left: 0.0, top: 3.0, right: 0.0, bottom: 2.0, specified: true } }) { mut v =>
+        v.row("sub-hdr-$gi", ui.Box { w: .Fill, h: .Fixed { pt: 28.0 }, justify: .SpaceBetween, align: .Center }) { mut v =>
+            v.row("sub-hdr-l-$gi", ui.Box { w: .Hug, gap: 6.0, align: .Center }) { mut v =>
+                v.row("sub-op-$gi", ui.Box { w: .Fixed { pt: 64.0 }, h: .Fixed { pt: 26.0 }, justify: .SpaceBetween, align: .Center, style: st_op_pill }) { mut v =>
+                    v.on_click(Msg.OpenDropdown { target: .SubgroupBoolOp { group_id: sub.id } })
+                    v.text("sub-optx-$gi", sub_lbl, st_op_pill_tx)
+                    v.system_symbol("sub-opch-$gi", "chevron.up.chevron.down", 9.0, 9.0, 1u8, .Color { color: p.muted_fg })
+                }
+                v.text("sub-of-$gi", "of the following:", st_hdr_txt)
+            }
+            // Same 3-action stepper pill (−  +  ☰) on the group header
+            v.row("sub-step-$gi", ui.Box { w: .Hug, h: .Fixed { pt: 26.0 }, align: .Center, style: st_step_wrap }) { mut v =>
+                v.row("sub-rm-$gi", ui.Box { w: .Fixed { pt: 21.0 }, h: .Fill, justify: .Center, align: .Center, style: st_step_btn }) { mut v =>
+                    v.on_click(Msg.RemoveSubgroup { group_id: sub.id })
+                    v.system_symbol("sub-rm-ic-$gi", "minus", 9.5, 9.5, 1u8, .Color { color: p.muted_fg })
+                }
+                v.rect("sub-sd1-$gi", ui.Box { w: .Fixed { pt: 1.0 }, h: .Fixed { pt: 12.0 }, style: st_div })
+                v.row("sub-add-$gi", ui.Box { w: .Fixed { pt: 21.0 }, h: .Fill, justify: .Center, align: .Center, style: st_step_btn }) { mut v =>
+                    v.on_click(Msg.AddRuleToSubgroup { group_id: sub.id })
+                    v.system_symbol("sub-add-ic-$gi", "plus", 9.5, 9.5, 1u8, .Color { color: p.muted_fg })
+                }
+                v.rect("sub-sd2-$gi", ui.Box { w: .Fixed { pt: 1.0 }, h: .Fixed { pt: 12.0 }, style: st_div })
+                v.row("sub-grp-$gi", ui.Box { w: .Fixed { pt: 21.0 }, h: .Fill, justify: .Center, align: .Center, style: st_step_btn }) { mut v =>
+                    v.on_click(Msg.AddSubgroupAfter { group_id: sub.id, rule_id: 0u64 })
+                    v.system_symbol("sub-grp-ic-$gi", "text.justify.left", 9.5, 9.5, 1u8, .Color { color: p.muted_fg })
+                }
+            }
+        }
+        // Indented child rules (14pt indent + 2pt colored rail, zero extra box chrome)
+        v.row("sub-body-$gi", ui.Box { w: .Fill, gap: 10.0, align: .Start, pad: ui.Insets { left: 6.0, top: 0.0, right: 0.0, bottom: 0.0, specified: true } }) { mut v =>
+            v.rect("sub-rail-$gi", ui.Box { w: .Fixed { pt: 2.0 }, h: .Fill, style: st_rail })
+            v.col("sub-rows-$gi", ui.Box { w: .Fill, gap: 5.0 }) { mut v =>
+                for ri in 0..sub.rules.len() {
+                    draw_rule_row(sub.id, sub.rules[ri], s.filters_on_left, p, "sg-$gi-r-$ri", mut v)
+                }
+            }
+        }
+    }
+}
+
+priv fn draw_criteria_builder(s: AppState, p: Palette, mut v: ui.View<Msg>) {
+    let h_pad: f32 = if s.filters_on_left { 12.0 } else { 20.0 }
+    let st_wrap = v.style(ui.Style { pad: ui.Insets { left: h_pad, top: 8.0, right: h_pad, bottom: 8.0, specified: true } })
+    let st_sec = v.style(ui.Style { color: .Some(p.muted_fg), font: font_section() })
 
     v.col("criteria-wrap", ui.Box { gap: 5.0, style: st_wrap }) { mut v =>
         if s.filters_on_left {
             v.text("crit-refine-hdr", "Refine", st_sec)
         }
 
-        // Root rules (implicit AND — no left Where/AND gutter needed)
+        // Root rules with anchored subgroups interleaved directly underneath the row where ☰ was clicked
         for i in 0..s.root_group.rules.len() {
-            draw_rule_row(s.root_group.id, s.root_group.rules[i], s.filters_on_left, p, "r-$i", mut v)
+            let r = s.root_group.rules[i]
+            draw_rule_row(s.root_group.id, r, s.filters_on_left, p, "r-$i", mut v)
+            for gi in 0..s.root_group.subgroups.len() {
+                if s.root_group.subgroups[gi].after_rule_id == r.id {
+                    draw_subgroup_block(s, s.root_group.subgroups[gi], gi, p, mut v)
+                }
+            }
         }
 
-        // HoudahSpot-style indented subgroups: [All/Any/None ↕] of the following: + [− + ☰], then indented child rules
+        // Unanchored subgroups (after_rule_id == 0 or anchor rule removed)
         for gi in 0..s.root_group.subgroups.len() {
             let sub = s.root_group.subgroups[gi]
-            let sub_lbl = match sub.bool_op {
-                .All => "All"
-                .Any => "Any"
-                .None => "None"
-            }
-            let rail_col = match sub.bool_op {
-                .All => p.border
-                .Any => p.tint_amber
-                .None => p.tint_red
-            }
-            let st_rail = v.style(ui.Style { bg: .Some(rail_col), radius: 999.0 })
-
-            v.col("sub-$gi", ui.Box { w: .Fill, gap: 5.0, pad: ui.Insets { left: 0.0, top: 3.0, right: 0.0, bottom: 2.0, specified: true } }) { mut v =>
-                v.row("sub-hdr-$gi", ui.Box { w: .Fill, h: .Fixed { pt: 28.0 }, justify: .SpaceBetween, align: .Center }) { mut v =>
-                    v.row("sub-hdr-l-$gi", ui.Box { w: .Hug, gap: 6.0, align: .Center }) { mut v =>
-                        v.row("sub-op-$gi", ui.Box { w: .Fixed { pt: 64.0 }, h: .Fixed { pt: 26.0 }, justify: .SpaceBetween, align: .Center, style: st_op_pill }) { mut v =>
-                            v.on_click(Msg.OpenDropdown { target: .SubgroupBoolOp { group_id: sub.id } })
-                            v.text("sub-optx-$gi", sub_lbl, st_op_pill_tx)
-                            v.system_symbol("sub-opch-$gi", "chevron.up.chevron.down", 9.0, 9.0, 1u8, .Color { color: p.muted_fg })
-                        }
-                        v.text("sub-of-$gi", "of the following:", st_hdr_txt)
-                    }
-                    // Same 3-action stepper pill (−  +  ☰) on the group header
-                    v.row("sub-step-$gi", ui.Box { w: .Hug, h: .Fixed { pt: 26.0 }, align: .Center, style: st_step_wrap }) { mut v =>
-                        v.row("sub-rm-$gi", ui.Box { w: .Fixed { pt: 21.0 }, h: .Fill, justify: .Center, align: .Center, style: st_step_btn }) { mut v =>
-                            v.on_click(Msg.RemoveSubgroup { group_id: sub.id })
-                            v.system_symbol("sub-rm-ic-$gi", "minus", 9.5, 9.5, 1u8, .Color { color: p.muted_fg })
-                        }
-                        v.rect("sub-sd1-$gi", ui.Box { w: .Fixed { pt: 1.0 }, h: .Fixed { pt: 12.0 }, style: st_div })
-                        v.row("sub-add-$gi", ui.Box { w: .Fixed { pt: 21.0 }, h: .Fill, justify: .Center, align: .Center, style: st_step_btn }) { mut v =>
-                            v.on_click(Msg.AddRuleToSubgroup { group_id: sub.id })
-                            v.system_symbol("sub-add-ic-$gi", "plus", 9.5, 9.5, 1u8, .Color { color: p.muted_fg })
-                        }
-                        v.rect("sub-sd2-$gi", ui.Box { w: .Fixed { pt: 1.0 }, h: .Fixed { pt: 12.0 }, style: st_div })
-                        v.row("sub-grp-$gi", ui.Box { w: .Fixed { pt: 21.0 }, h: .Fill, justify: .Center, align: .Center, style: st_step_btn }) { mut v =>
-                            v.on_click(Msg.AddSubgroup)
-                            v.system_symbol("sub-grp-ic-$gi", "text.justify.left", 9.5, 9.5, 1u8, .Color { color: p.muted_fg })
-                        }
-                    }
-                }
-                // Indented child rules (14pt indent + 2pt colored rail, zero extra box chrome)
-                v.row("sub-body-$gi", ui.Box { w: .Fill, gap: 10.0, align: .Start, pad: ui.Insets { left: 6.0, top: 0.0, right: 0.0, bottom: 0.0, specified: true } }) { mut v =>
-                    v.rect("sub-rail-$gi", ui.Box { w: .Fixed { pt: 2.0 }, h: .Fill, style: st_rail })
-                    v.col("sub-rows-$gi", ui.Box { w: .Fill, gap: 5.0 }) { mut v =>
-                        for ri in 0..sub.rules.len() {
-                            draw_rule_row(sub.id, sub.rules[ri], s.filters_on_left, p, "sg-$gi-r-$ri", mut v)
-                        }
-                    }
-                }
+            if !root_has_rule_id(s.root_group.rules, sub.after_rule_id) {
+                draw_subgroup_block(s, sub, gi, p, mut v)
             }
         }
     }
@@ -4098,7 +4164,7 @@ priv fn draw_rule_row(
             }
             v.rect("$key_prefix-sd2", ui.Box { w: .Fixed { pt: 1.0 }, h: .Fixed { pt: 12.0 }, style: st_div })
             v.row("$key_prefix-grp", ui.Box { w: .Fixed { pt: 21.0 }, h: .Fill, justify: .Center, align: .Center, style: st_step_btn }) { mut v =>
-                v.on_click(Msg.AddSubgroupAfter { rule_id: rule.id })
+                v.on_click(Msg.AddSubgroupAfter { group_id: group_id, rule_id: rule.id })
                 v.system_symbol("$key_prefix-grp-ic", "text.justify.left", 9.5, 9.5, 1u8, .Color { color: p.muted_fg })
             }
         }
@@ -4340,26 +4406,42 @@ priv fn draw_columns_menu_overlay(s: AppState, p: Palette, mut v: ui.View<Msg>) 
 
 priv fn locate_rule_anchor(s: AppState, crit_y: f32, group_id: u64, rule_id: u64) -> (f32, bool) {
     let row_stride: f32 = 33.0
-    if group_id == s.root_group.id {
-        for i in 0..s.root_group.rules.len() {
-            if s.root_group.rules[i].id == rule_id {
-                return (crit_y + i.to_f32() * row_stride + 30.0, false)
-            }
+    let y = crit_y
+    // Walk exact interleaved display order (root rules + anchored subgroups, then unanchored subgroups)
+    for i in 0..s.root_group.rules.len() {
+        let r = s.root_group.rules[i]
+        if group_id == s.root_group.id && r.id == rule_id {
+            return (y + 30.0, false)
         }
-        return (crit_y + 30.0, false)
+        y += row_stride
+        for gi in 0..s.root_group.subgroups.len() {
+            let sub = s.root_group.subgroups[gi]
+            if sub.after_rule_id != r.id { continue }
+            if sub.id == group_id {
+                if rule_id == 0u64 { return (y + 32.0, false) }
+                for ri in 0..sub.rules.len() {
+                    if sub.rules[ri].id == rule_id {
+                        return (y + 36.0 + ri.to_f32() * row_stride + 30.0, true)
+                    }
+                }
+                return (y + 66.0, true)
+            }
+            y += 38.0 + sub.rules.len().to_f32() * row_stride
+        }
     }
-    let sy = crit_y + s.root_group.rules.len().to_f32() * row_stride
     for gi in 0..s.root_group.subgroups.len() {
         let sub = s.root_group.subgroups[gi]
+        if root_has_rule_id(s.root_group.rules, sub.after_rule_id) { continue }
         if sub.id == group_id {
+            if rule_id == 0u64 { return (y + 32.0, false) }
             for ri in 0..sub.rules.len() {
                 if sub.rules[ri].id == rule_id {
-                    return (sy + 36.0 + ri.to_f32() * row_stride + 30.0, true)
+                    return (y + 36.0 + ri.to_f32() * row_stride + 30.0, true)
                 }
             }
-            return (sy + 66.0, true)
+            return (y + 66.0, true)
         }
-        sy += 38.0 + sub.rules.len().to_f32() * row_stride
+        y += 38.0 + sub.rules.len().to_f32() * row_stride
     }
     (crit_y + 30.0, false)
 }
@@ -4409,14 +4491,8 @@ priv fn dropdown_anchor_xy(s: AppState, target: DropdownTarget) -> (f32, f32) {
             (base_x + sx + fld_w + op_w + 52.0, ry)
         }
         .SubgroupBoolOp { group_id } => {
-            let sy = crit_y + s.root_group.rules.len().to_f32() * 33.0
-            for gi in 0..s.root_group.subgroups.len() {
-                if s.root_group.subgroups[gi].id == group_id {
-                    break
-                }
-                sy += 38.0 + s.root_group.subgroups[gi].rules.len().to_f32() * 33.0
-            }
-            (base_x, sy + 32.0)
+            let (sy, _) = locate_rule_anchor(s, crit_y, group_id, 0u64)
+            (base_x, sy)
         }
         .PostFilterMode => {
             let sy = crit_y + s.root_group.rules.len().to_f32() * 33.0
