@@ -409,7 +409,23 @@ pub fn recompute_query_preview(mut s: AppState) {
     s.compiled_query = move combined
 }
 
+priv fn max_id_in_group(g: CriteriaGroup) -> u64 {
+    let m = g.id
+    for r in g.rules {
+        if r.id > m { m = r.id }
+    }
+    for sub in g.subgroups {
+        let sm = max_id_in_group(sub)
+        if sm > m { m = sm }
+    }
+    m
+}
+
 priv fn alloc_id(mut s: AppState) -> u64 {
+    let m = max_id_in_group(s.root_group)
+    if s.next_id <= m {
+        s.next_id = m + 1u64
+    }
     let id = s.next_id
     s.next_id += 1u64
     id
