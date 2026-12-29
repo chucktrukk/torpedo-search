@@ -112,17 +112,21 @@ pub fn palette_for(dark: bool) -> Palette {
     if dark { dark_palette() } else { light_palette() }
 }
 
-// Calibrated Metal GPU motion curves (Operate mode: fast, crisp, zero bounce-by-reflex).
+// Tactile Metal GPU spring curves (game-grade responsiveness: crisp ease-in/out + subtle overshoot).
 pub fn tr_micro() -> ui.Transition {
-    ui.Transition.Curve(motion.Spring { duration: 0.14, bounce: 0.0 })
+    ui.Transition.Curve(motion.Spring { duration: 0.17, bounce: 0.24 })
 }
 
 pub fn tr_layout() -> ui.Transition {
-    ui.Transition.Curve(motion.Spring { duration: 0.25, bounce: 0.04 })
+    ui.Transition.Curve(motion.Spring { duration: 0.28, bounce: 0.16 })
 }
 
 pub fn tr_overlay() -> ui.Transition {
-    ui.Transition.Curve(motion.Spring { duration: 0.16, bounce: 0.0 })
+    ui.Transition.Curve(motion.Spring { duration: 0.22, bounce: 0.22 })
+}
+
+pub fn glass_rim_overlay() -> ui.GlassRim {
+    ui.GlassRim { width: 0.75, glow_spread: 6.0, glow: 0.12, sheen: 0.65, corner: 0.6 }
 }
 
 pub fn font_body() -> ui.Font {
@@ -158,13 +162,15 @@ pub fn style_btn_primary(p: Palette) -> ui.Style {
         bg: .Some(p.primary)
         hover_bg: .Some(p.primary_hover)
         pressed_bg: .Some(p.primary_hover)
+        pressed_opacity: .Some(0.80)
         color: .Some(p.primary_fg)
-        radius: 6.0
+        radius: 7.0
+        squircle: true
         pad: ui.Insets.xy(14.0, 6.0)
         font: font_medium()
-        shadow_blur: 3.0
-        shadow_dy: 1.0
-        shadow_alpha: 0.12
+        shadow_blur: 4.0
+        shadow_dy: 1.5
+        shadow_alpha: 0.14
         animate: true
         transition: tr_micro()
     }
@@ -175,15 +181,19 @@ pub fn style_btn_outline(p: Palette) -> ui.Style {
         bg: .Some(p.bg)
         hover_bg: .Some(p.accent_hover)
         pressed_bg: .Some(p.sidebar_active)
+        pressed_opacity: .Some(0.78)
         border: .Some(p.border)
+        hover_border: .Some(p.tint_blue)
+        pressed_border: .Some(p.tint_blue)
         border_w: 1.0
         color: .Some(p.fg)
-        radius: 6.0
+        radius: 7.0
+        squircle: true
         pad: ui.Insets.xy(10.0, 5.0)
         font: font_small_medium()
-        shadow_blur: 1.5
+        shadow_blur: 2.0
         shadow_dy: 1.0
-        shadow_alpha: 0.04
+        shadow_alpha: 0.05
         animate: true
         transition: tr_micro()
     }
@@ -194,8 +204,11 @@ pub fn style_btn_ghost(p: Palette, surface: ui.Color) -> ui.Style {
         bg: .Some(surface)
         hover_bg: .Some(p.accent_hover)
         pressed_bg: .Some(p.sidebar_active)
+        pressed_opacity: .Some(0.76)
         color: .Some(p.muted_fg)
-        radius: 6.0
+        hover_color: .Some(p.fg)
+        radius: 7.0
+        squircle: true
         pad: ui.Insets.xy(8.0, 5.0)
         font: font_small_medium()
         animate: true
@@ -208,8 +221,10 @@ pub fn style_sidebar_item(p: Palette, active: bool) -> ui.Style {
         bg: .Some(if active { p.sidebar_active } else { p.sidebar })
         hover_bg: .Some(if active { p.sidebar_active } else { p.sidebar_hover })
         pressed_bg: .Some(p.sidebar_active)
+        pressed_opacity: .Some(0.82)
         color: .Some(p.fg)
-        radius: 6.0
+        radius: 7.0
+        squircle: true
         pad: ui.Insets.xy(9.0, 6.0)
         font: if active { font_medium() } else { font_body() }
         animate: true
@@ -222,13 +237,16 @@ pub fn style_pill_active(p: Palette) -> ui.Style {
         bg: .Some(p.highlight_bg)
         hover_bg: .Some(p.highlight_bg)
         pressed_bg: .Some(p.highlight_bg)
+        pressed_opacity: .Some(0.76)
         color: .Some(p.highlight_fg)
-        radius: 6.0
+        radius: 7.0
+        squircle: true
         pad: ui.Insets.xy(9.0, 4.5)
         font: font_small_medium()
         animate: true
         fade_enter: true
         fade_exit: true
+        enter_dy: -3.0
         transition: tr_micro()
     }
 }
@@ -238,13 +256,16 @@ pub fn style_pill_neutral(p: Palette) -> ui.Style {
         bg: .Some(p.muted)
         hover_bg: .Some(p.sidebar_active)
         pressed_bg: .Some(p.sidebar_active)
+        pressed_opacity: .Some(0.78)
         color: .Some(p.fg)
-        radius: 6.0
+        radius: 7.0
+        squircle: true
         pad: ui.Insets.xy(9.0, 4.5)
         font: font_small_medium()
         animate: true
         fade_enter: true
         fade_exit: true
+        enter_dy: -3.0
         transition: tr_micro()
     }
 }
@@ -254,13 +275,19 @@ pub fn style_pill_include(p: Palette) -> ui.Style {
         bg: .Some(p.badge_incl_bg)
         hover_bg: .Some(p.badge_incl_bg)
         pressed_bg: .Some(p.badge_incl_bg)
+        pressed_opacity: .Some(0.76)
+        border: .Some(ui.Color.clear())
+        hover_border: .Some(p.tint_blue)
+        border_w: 1.0
         color: .Some(p.badge_incl_fg)
-        radius: 6.0
+        radius: 7.0
+        squircle: true
         pad: ui.Insets.xy(9.0, 4.5)
         font: font_small_medium()
         animate: true
         fade_enter: true
         fade_exit: true
+        enter_dy: -4.0
         transition: tr_micro()
     }
 }
@@ -270,13 +297,19 @@ pub fn style_pill_exclude(p: Palette) -> ui.Style {
         bg: .Some(p.badge_excl_bg)
         hover_bg: .Some(p.badge_excl_bg)
         pressed_bg: .Some(p.badge_excl_bg)
+        pressed_opacity: .Some(0.76)
+        border: .Some(ui.Color.clear())
+        hover_border: .Some(p.tint_red)
+        border_w: 1.0
         color: .Some(p.badge_excl_fg)
-        radius: 6.0
+        radius: 7.0
+        squircle: true
         pad: ui.Insets.xy(9.0, 4.5)
         font: font_small_medium()
         animate: true
         fade_enter: true
         fade_exit: true
+        enter_dy: -4.0
         transition: tr_micro()
     }
 }
@@ -285,11 +318,15 @@ pub fn style_field(p: Palette) -> ui.Style {
     ui.Style {
         bg: .Some(p.bg)
         border: .Some(p.input_border)
+        hover_border: .Some(p.tint_blue)
         border_w: 1.0
         color: .Some(p.fg)
-        radius: 6.0
+        radius: 7.0
+        squircle: true
         pad: ui.Insets.xy(10.0, 6.0)
         font: font_body()
+        animate: true
+        transition: tr_micro()
     }
 }
 

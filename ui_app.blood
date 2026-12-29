@@ -1903,6 +1903,29 @@ pub fn reduce_pure(mut s: AppState, move msg: Msg) -> u8 {
 }
 
 pub fn handle_event(mut s: AppState, move msg: Msg, mut cmds: ui.Cmds<Msg>, mut sh: ui.Window) needs { MdBridge, std.sys.Env, std.sys.Fs, std.sys.Process, ui.WindowHost } {
+    let want_haptic = match msg {
+        .ApplyTemplate { .. } => true
+        .NewTab => true
+        .CloseTab { .. } => true
+        .CloneTab { .. } => true
+        .PickRuleField { .. } => true
+        .PickRuleOp { .. } => true
+        .PickRuleValue { .. } => true
+        .PickRuleUnit { .. } => true
+        .ToggleColumn { .. } => true
+        .ToggleMenuColumn { .. } => true
+        .SetDefaultTemplate { .. } => true
+        .ApplySnippet { .. } => true
+        .CopySelectedPath => true
+        .CopyPreviewText => true
+        .ToggleGridView => true
+        .ToggleFiltersLayout => true
+        .ToggleTheme => true
+        _ => false
+    }
+    if want_haptic {
+        let _ = sh.haptic(1u32)
+    }
     let effect = reduce_pure(mut s, move msg)
     if effect == 1u8 {
         s.has_searched = true
@@ -2316,6 +2339,10 @@ priv fn draw_command_palette_overlay(s: AppState, p: Palette, mut v: ui.View<Msg
         shadow_alpha: 0.24
         overlay: true
         frost: 0.84
+        glass: .Surface
+        glass_rim: .Some(glass_rim_overlay())
+        squircle: true
+        enter_dy: -10.0
         animate: true
         fade_enter: true
         fade_exit: true
@@ -3627,7 +3654,7 @@ priv fn draw_rule_row(group_id: u64, rule: CriterionRule, conn: str, p: Palette,
     let st_ghost = v.style(style_btn_ghost(p, surface))
     let st_conn = v.style(ui.Style { color: .Some(p.muted_fg), font: font_section() })
 
-    let st_row_anim = v.style(ui.Style { animate: true, fade_enter: true, fade_exit: true, group_opacity: true, transition: tr_layout() })
+    let st_row_anim = v.style(ui.Style { animate: true, fade_enter: true, fade_exit: true, enter_dy: -6.0, group_opacity: true, transition: tr_layout() })
     v.row(key_prefix, ui.Box { gap: 6.0, align: .Center, style: st_row_anim }) { mut v =>
         v.col("$key_prefix-c", ui.Box { w: .Fixed { pt: 44.0 } }) { mut v =>
             v.text("$key_prefix-ct", conn, st_conn)
@@ -3819,6 +3846,10 @@ priv fn draw_columns_menu_overlay(s: AppState, p: Palette, mut v: ui.View<Msg>) 
         shadow_alpha: 0.20
         overlay: true
         frost: 0.82
+        glass: .Surface
+        glass_rim: .Some(glass_rim_overlay())
+        squircle: true
+        enter_dy: -8.0
         animate: true
         fade_enter: true
         fade_exit: true
@@ -3932,6 +3963,10 @@ priv fn draw_smart_dropdown_overlay(s: AppState, p: Palette, mut v: ui.View<Msg>
         shadow_alpha: 0.22
         overlay: true
         frost: 0.84
+        glass: .Surface
+        glass_rim: .Some(glass_rim_overlay())
+        squircle: true
+        enter_dy: -8.0
         animate: true
         fade_enter: true
         fade_exit: true
@@ -4144,6 +4179,10 @@ priv fn draw_attr_picker_overlay(s: AppState, p: Palette, mut v: ui.View<Msg>) {
         shadow_alpha: 0.28
         overlay: true
         frost: 0.86
+        glass: .Surface
+        glass_rim: .Some(glass_rim_overlay())
+        squircle: true
+        enter_dy: 12.0
         animate: true
         fade_enter: true
         fade_exit: true
