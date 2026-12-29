@@ -1595,6 +1595,24 @@ void ts_menu_open_new_window(void) {
     ts_open_new_window_async();
 }
 
+static void wake_run_loop(void) {
+    Class ev_cls = objc_getClass("NSEvent");
+    Class app_cls = objc_getClass("NSApplication");
+    if (!ev_cls || !app_cls) return;
+    id app = ((id (*)(id, SEL))objc_msgSend)((id)app_cls, sel_registerName("sharedApplication"));
+    if (!app) return;
+    // NSEventTypeApplicationDefined = 15
+    CGPoint zero = {0.0, 0.0};
+    id ev = ((id (*)(id, SEL, unsigned long, CGPoint, unsigned long, double, long, id, short, long, long))objc_msgSend)(
+        (id)ev_cls,
+        sel_registerName("otherEventWithType:location:modifierFlags:timestamp:windowNumber:context:subtype:data1:data2:"),
+        15UL, zero, 0UL, 0.0, 0L, NULL, (short)0, 0L, 0L
+    );
+    if (ev) {
+        ((void (*)(id, SEL, id, BOOL))objc_msgSend)(app, sel_registerName("postEvent:atStart:"), ev, 0);
+    }
+}
+
 static void ts_menu_action(id self_o, SEL _cmd, id sender) {
     (void)self_o; (void)_cmd;
     long tag = ((long (*)(id, SEL))objc_msgSend)(sender, sel_registerName("tag"));
@@ -1607,6 +1625,7 @@ static void ts_menu_action(id self_o, SEL _cmd, id sender) {
         g_menu.last_cmd = (uint32_t)tag;
         g_menu.rev++;
         pthread_mutex_unlock(&g_menu.mu);
+        wake_run_loop();
     }
 }
 
@@ -1694,11 +1713,11 @@ uint64_t ts_menu_install(void) {
     id file_m = make_submenu("File");
     add_menu_item(file_m, target, "New Search Window", "n", MOD_CMD, 101);
     add_menu_item(file_m, target, "New Search Tab", "t", MOD_CMD, 102);
-    add_menu_item(file_m, target, "Clone Search Tab", "t", MOD_CMD | MOD_SHIFT, 103);
+    add_menu_item(file_m, target, "Clone Search Tab", "T", MOD_CMD | MOD_SHIFT, 103);
     add_menu_item(file_m, target, "Close Tab", "w", MOD_CMD, 104);
     add_menu_sep(file_m);
     add_menu_item(file_m, target, "Save As Template...", "s", MOD_CMD | MOD_CTRL, 105);
-    add_menu_item(file_m, target, "Reset Search", "n", MOD_CMD | MOD_SHIFT, 106);
+    add_menu_item(file_m, target, "Reset Search", "N", MOD_CMD | MOD_SHIFT, 106);
     insert_top_menu(main_menu, file_m, "File", 1);
 
     // Search menu (index 3, right after Edit)

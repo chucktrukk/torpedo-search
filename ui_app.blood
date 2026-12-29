@@ -12,6 +12,9 @@ pub enum DropdownTarget {
 }
 
 pub enum Msg {
+    Noop
+    ScrollDropdown { delta: i32 }
+    ScrollAttrPicker { delta: i32 }
     ToggleTheme
     ToggleRawQuery
     SetCursor { cursor: ui.PointerCursor }
@@ -246,8 +249,10 @@ pub struct AppState {
     pub show_columns_menu: bool = false
     pub show_attr_picker: bool = false
     pub attr_picker_query: str = ""
+    pub attr_scroll: u64 = 0u64
     pub open_dropdown: Option<DropdownTarget> = .None
     pub dropdown_query: str = ""
+    pub dd_scroll: u64 = 0u64
     pub drag_col_origin: f32 = 0.0
     pub drag_cm_origin: f32 = 0.0
     pub drag_tab_origin: f32 = 0.0
@@ -551,6 +556,23 @@ pub fn reduce_pure(mut s: AppState, move msg: Msg) -> u8 {
     // 0 = none, 1 = run search, 2 = persist store, 3 = load preview, 4 = open file, 5 = reveal file
     s.status_notice = ""
     match move msg {
+        .Noop => 0u8
+        .ScrollDropdown { delta } => {
+            if delta > 0i32 {
+                s.dd_scroll += 1u64
+            } else if delta < 0i32 && s.dd_scroll > 0u64 {
+                s.dd_scroll -= 1u64
+            }
+            0u8
+        }
+        .ScrollAttrPicker { delta } => {
+            if delta > 0i32 {
+                if s.attr_scroll < 18u64 { s.attr_scroll += 1u64 }
+            } else if delta < 0i32 && s.attr_scroll > 0u64 {
+                s.attr_scroll -= 1u64
+            }
+            0u8
+        }
         .ToggleTheme => {
             s.dark = !s.dark
             s.show_palette = false
@@ -1473,6 +1495,7 @@ pub fn reduce_pure(mut s: AppState, move msg: Msg) -> u8 {
             s.open_dropdown = .None
             s.show_attr_picker = true
             s.attr_picker_query = ""
+            s.attr_scroll = 0u64
             0u8
         }
         .CloseAttrPicker => {
@@ -1481,6 +1504,7 @@ pub fn reduce_pure(mut s: AppState, move msg: Msg) -> u8 {
         }
         .SetAttrPickerQuery { value } => {
             s.attr_picker_query = move value
+            s.attr_scroll = 0u64
             0u8
         }
         .ToggleMenuColumn { kind } => {
@@ -1548,16 +1572,19 @@ pub fn reduce_pure(mut s: AppState, move msg: Msg) -> u8 {
             } else {
                 s.open_dropdown = .Some(target)
                 s.dropdown_query = ""
+                s.dd_scroll = 0u64
             }
             0u8
         }
         .CloseDropdown => {
             s.open_dropdown = .None
             s.dropdown_query = ""
+            s.dd_scroll = 0u64
             0u8
         }
         .SetDropdownQuery { value } => {
             s.dropdown_query = move value
+            s.dd_scroll = 0u64
             0u8
         }
         .PickRuleField { group_id, rule_id, field } => {
@@ -2021,30 +2048,34 @@ pub fn handle_event(mut s: AppState, move msg: Msg, mut cmds: ui.Cmds<Msg>, mut 
             }
         }
         let mcmd = poll_native_menu(mut s.menu_rev)
-        if mcmd == 101u32 { cmds.send(Msg.NewWindow) }
-        else if mcmd == 102u32 { cmds.send(Msg.NewTab) }
-        else if mcmd == 103u32 { cmds.send(Msg.CloneTab { idx: s.active_tab_idx }) }
-        else if mcmd == 104u32 { cmds.send(Msg.CloseTab { idx: s.active_tab_idx }) }
-        else if mcmd == 105u32 { cmds.send(Msg.ToggleSaveTemplateDrawer) }
-        else if mcmd == 106u32 { cmds.send(Msg.ClearAll) }
-        else if mcmd == 201u32 { cmds.send(Msg.RunSearch) }
-        else if mcmd == 202u32 { cmds.send(Msg.ToggleAiBar) }
-        else if mcmd == 203u32 { cmds.send(Msg.ToggleCommandPalette) }
-        else if mcmd == 204u32 { cmds.send(Msg.AddRootRule) }
-        else if mcmd == 205u32 { cmds.send(Msg.AddSubgroup) }
-        else if mcmd == 206u32 { cmds.send(Msg.PickScopeFolder) }
-        else if mcmd == 207u32 { cmds.send(Msg.PickExcludeFolder) }
-        else if mcmd == 208u32 { cmds.send(Msg.TogglePostFilterBar) }
-        else if mcmd == 209u32 { cmds.send(Msg.HistoryBack) }
-        else if mcmd == 210u32 { cmds.send(Msg.HistoryForward) }
-        else if mcmd == 301u32 { cmds.send(Msg.SetGridView { grid: true }) }
-        else if mcmd == 302u32 { cmds.send(Msg.SetGridView { grid: false }) }
-        else if mcmd == 303u32 { cmds.send(Msg.ToggleFiltersLayout) }
-        else if mcmd == 304u32 { cmds.send(Msg.TogglePreviewPane) }
-        else if mcmd == 305u32 { cmds.send(Msg.ToggleTheme) }
-        else if mcmd == 306u32 { cmds.send(Msg.PrevTab) }
-        else if mcmd == 307u32 { cmds.send(Msg.NextTab) }
-        cmds.after(std.time.millis(80i64), Msg.PollDrop)
+        let mmsg: Option<Msg> = if mcmd == 101u32 { .Some(Msg.NewWindow) }
+        else if mcmd == 102u32 { .Some(Msg.NewTab) }
+        else if mcmd == 103u32 { .Some(Msg.CloneTab { idx: s.active_tab_idx }) }
+        else if mcmd == 104u32 { .Some(Msg.CloseTab { idx: s.active_tab_idx }) }
+        else if mcmd == 105u32 { .Some(Msg.ToggleSaveTemplateDrawer) }
+        else if mcmd == 106u32 { .Some(Msg.ClearAll) }
+        else if mcmd == 201u32 { .Some(Msg.RunSearch) }
+        else if mcmd == 202u32 { .Some(Msg.ToggleAiBar) }
+        else if mcmd == 203u32 { .Some(Msg.ToggleCommandPalette) }
+        else if mcmd == 204u32 { .Some(Msg.AddRootRule) }
+        else if mcmd == 205u32 { .Some(Msg.AddSubgroup) }
+        else if mcmd == 206u32 { .Some(Msg.PickScopeFolder) }
+        else if mcmd == 207u32 { .Some(Msg.PickExcludeFolder) }
+        else if mcmd == 208u32 { .Some(Msg.TogglePostFilterBar) }
+        else if mcmd == 209u32 { .Some(Msg.HistoryBack) }
+        else if mcmd == 210u32 { .Some(Msg.HistoryForward) }
+        else if mcmd == 301u32 { .Some(Msg.SetGridView { grid: true }) }
+        else if mcmd == 302u32 { .Some(Msg.SetGridView { grid: false }) }
+        else if mcmd == 303u32 { .Some(Msg.ToggleFiltersLayout) }
+        else if mcmd == 304u32 { .Some(Msg.TogglePreviewPane) }
+        else if mcmd == 305u32 { .Some(Msg.ToggleTheme) }
+        else if mcmd == 306u32 { .Some(Msg.PrevTab) }
+        else if mcmd == 307u32 { .Some(Msg.NextTab) }
+        else { .None }
+        if mmsg is .Some(mm) {
+            handle_event(mut s, move mm, mut cmds, mut sh)
+        }
+        cmds.after(std.time.millis(60i64), Msg.PollDrop)
     } else if effect == 20u8 {
         open_new_window()
     } else if effect == 21u8 {
@@ -2235,7 +2266,9 @@ priv fn draw_command_palette_overlay(s: AppState, p: Palette, mut v: ui.View<Msg
             v.on_click(Msg.CloseCommandPalette)
         }
         v.col("pal-wrap", ui.Box { w: .Fill, h: .Hug, align: .Center, style: st_wrap }) { mut v =>
+            v.on_click(Msg.CloseCommandPalette)
             v.col("pal-card", ui.Box { w: .Fixed { pt: 460.0 }, gap: 4.0, style: st_card }) { mut v =>
+                v.on_click(Msg.Noop)
                 v.row("pal-top", ui.Box { w: .Fill, gap: 8.0, align: .Center, pad: ui.Insets.xy(6.0, 2.0) }) { mut v =>
                     v.icon("pal-ic", "command", ui.Size { w: 14.0, h: 14.0 }, ui.IconSpec { kind: .Symbol, weight: 1u8, pt_size: 13.0, tint: .Color { color: p.tint_blue }, overlay: true })
                     v.field("pal-in", "Jump to template, action, or snippet...", s.palette_query, ui.FieldSpec { h: .Fixed { pt: 30.0 }, style: st_in }) { move val =>
@@ -2457,6 +2490,7 @@ priv fn draw_sidebar_popover_overlay(s: AppState, p: Palette, mut v: ui.View<Msg
             v.on_click(Msg.CloseSidebarMenus)
         }
         v.col("sb-pop-layer", ui.Box { w: .Fill, h: .Hug, align: .Start, style: st_wrap }) { mut v =>
+            v.on_click(Msg.CloseSidebarMenus)
         if s.tpl_menu_idx is .Some(i) && i < s.store.templates.len() {
             let t = s.store.templates[i]
             let is_ren = if s.tpl_rename_idx is .Some(ri) { ri == i } else { false }
@@ -2686,17 +2720,17 @@ priv fn draw_sidebar(s: AppState, p: Palette, mut tip: str, mut v: ui.View<Msg>)
                 v.system_symbol("brand-ic", "scope", 16.0, 14.5, 2u8, .Color { color: p.tint_blue })
                 v.text("brand", "Torpedo Search", st_brand)
             }
-            v.button_styled("btn-new", "+ New", st_ghost, Msg.ClearAll)
         }
         draw_hline(p, "side-top-sep", mut v)
 
-        // Scrollable nav: Templates + Tag Classes
+        // Scrollable nav: Templates + Tags
         v.scroll("side-scroll", ui.Box { w: .Fill, h: .Fill, gap: 14.0, style: st_scroll }) { mut v =>
             // Templates
             v.col("tpl-sec", ui.Box { gap: 2.0 }) { mut v =>
                 v.row("tpl-hdr-row", ui.Box { justify: .SpaceBetween, align: .Center }) { mut v =>
                     v.text("tpl-hdr", "Templates", st_sec)
-                    v.button_styled("tpl-add-tog", if s.show_save_template { "Done" } else { "+ Save" }, st_ghost, Msg.ToggleSaveTemplateDrawer)
+                    draw_icon_btn("tpl-add-tog", if s.show_save_template { "checkmark" } else { "plus" }, p.muted_fg, "", st_ghost, st_ghost_txt, Msg.ToggleSaveTemplateDrawer, mut v)
+                    if v.hover_within(v.last_id()) { tip = "Save current search" }
                 }
                 let st_dots = v.style(ui.Style {
                     bg: .Some(ui.Color.clear())
@@ -2769,8 +2803,9 @@ priv fn draw_sidebar(s: AppState, p: Palette, mut tip: str, mut v: ui.View<Msg>)
                     pad: ui.Insets.xy(4.0, 2.0)
                 })
                 v.row("tc-hdr-row", ui.Box { justify: .SpaceBetween, align: .Center }) { mut v =>
-                    v.text("tc-hdr", "Tag Classes", st_sec)
-                    v.button_styled("tc-add-tog", if s.show_new_tag_class { "Done" } else { "+ New" }, st_ghost, Msg.ToggleNewTagClassDrawer)
+                    v.text("tc-hdr", "Tags", st_sec)
+                    draw_icon_btn("tc-add-tog", if s.show_new_tag_class { "checkmark" } else { "plus" }, p.muted_fg, "", st_ghost, st_ghost_txt, Msg.ToggleNewTagClassDrawer, mut v)
+                    if v.hover_within(v.last_id()) { tip = "New tag group" }
                 }
                 for i in 0..s.store.tag_classes.len() {
                     let tc = s.store.tag_classes[i]
@@ -3092,8 +3127,6 @@ priv fn draw_tab_bar(s: AppState, p: Palette, mut tip: str, mut v: ui.View<Msg>)
         v.row("tab-ctrls", ui.Box { w: .Hug, gap: 2.0, align: .Center }) { mut v =>
             draw_icon_btn("tab-add", "plus", p.muted_fg, "", st_add, st_txt, Msg.NewTab, mut v)
             if v.hover_within(v.last_id()) { tip = "New tab (⌘T)" }
-            draw_icon_btn("tab-dup", "plus.square.on.square", p.muted_fg, "", st_add, st_txt, Msg.CloneTab { idx: s.active_tab_idx }, mut v)
-            if v.hover_within(v.last_id()) { tip = "Clone active tab (⇧⌘T)" }
         }
     }
     draw_hline(p, "tab-sep", mut v)
@@ -3236,20 +3269,18 @@ priv fn draw_header(s: AppState, p: Palette, mut tip: str, mut v: ui.View<Msg>) 
                 }
             }
         }
-        v.row("hdr-right", ui.Box { w: .Hug, gap: 5.0, align: .Center }) { mut v =>
-            draw_icon_btn("btn-cmd", "command", p.muted_fg, "", st_ghost, st_ghost_txt, Msg.ToggleCommandPalette, mut v)
-            if v.hover_within(v.last_id()) { tip = "Command palette (⌘K)" }
+        v.row("hdr-right", ui.Box { w: .Hug, gap: 4.0, align: .Center }) { mut v =>
             draw_icon_btn(
                 "btn-ai",
                 "bolt.fill",
                 if s.show_ai_bar { p.highlight_fg } else { p.tint_blue },
-                "AI",
+                "",
                 if s.show_ai_bar { st_active } else { st_ghost },
                 if s.show_ai_bar { st_active_txt } else { st_ghost_txt },
                 Msg.ToggleAiBar,
                 mut v,
             )
-            if v.hover_within(v.last_id()) { tip = "Describe a search in plain English" }
+            if v.hover_within(v.last_id()) { tip = "AI search (⌘J)" }
             draw_icon_btn(
                 "btn-grid",
                 if s.grid_view { "list.bullet" } else { "square.grid.2x2" },
@@ -3265,15 +3296,24 @@ priv fn draw_header(s: AppState, p: Palette, mut tip: str, mut v: ui.View<Msg>) 
                 "btn-layout",
                 if s.filters_on_left { "rectangle.topthird.inset.filled" } else { "sidebar.left" },
                 p.muted_fg,
-                if s.filters_on_left { "Top" } else { "Left" },
+                "",
                 st_ghost,
                 st_ghost_txt,
                 Msg.ToggleFiltersLayout,
                 mut v,
             )
-            if v.hover_within(v.last_id()) { tip = if s.filters_on_left { "Move filters to top" } else { "Move filters to left column" } }
-            v.button_styled("btn-pv-tog", if s.show_preview_pane { "Hide preview" } else { "Preview" }, st_ghost, Msg.TogglePreviewPane)
-            v.button_styled("btn-search", "Search", st_primary, Msg.RunSearch)
+            if v.hover_within(v.last_id()) { tip = if s.filters_on_left { "Filters on top (⌥⌘F)" } else { "Filters on left (⌥⌘F)" } }
+            draw_icon_btn(
+                "btn-pv-tog",
+                "sidebar.right",
+                if s.show_preview_pane { p.highlight_fg } else { p.muted_fg },
+                "",
+                if s.show_preview_pane { st_active } else { st_ghost },
+                if s.show_preview_pane { st_active_txt } else { st_ghost_txt },
+                Msg.TogglePreviewPane,
+                mut v,
+            )
+            if v.hover_within(v.last_id()) { tip = if s.show_preview_pane { "Hide preview (⌥⌘P)" } else { "Show preview (⌥⌘P)" } }
         }
     }
 }
@@ -3692,14 +3732,15 @@ priv fn draw_columns_menu_overlay(s: AppState, p: Palette, mut v: ui.View<Msg>) 
             v.on_click(Msg.CloseColumnsMenu)
         }
         v.col("cols-menu-layer", ui.Box { w: .Fill, h: .Hug, align: .End, style: st_wrap }) { mut v =>
-            v.col("cols-menu-card", ui.Box { w: .Fixed { pt: 236.0 }, gap: 2.0, style: st_card }) { mut v =>
+            v.on_click(Msg.CloseColumnsMenu)
+            v.col("cols-menu-card", ui.Box { w: .Fixed { pt: 224.0 }, gap: 2.0, style: st_card }) { mut v =>
+                v.on_click(Msg.Noop)
                 v.row("cm-reset", ui.Box { w: .Fill, justify: .SpaceBetween, align: .Center, style: st_reset }) { mut v =>
                     v.on_click(Msg.ResetColumns)
                     v.text("cm-reset-t", "Auto-Size Columns", st_reset_txt)
                     v.icon("cm-r-ic", "arrow.left.and.right", ui.Size { w: 12.0, h: 12.0 }, ui.IconSpec { kind: .Symbol, weight: 2u8, pt_size: 11.0, tint: .Color { color: p.highlight_fg }, overlay: true })
                 }
                 v.rect("cm-sep", ui.Box { w: .Fill, h: .Fixed { pt: 1.0 }, style: st_sep })
-                v.text("cm-drag-lbl", "Drag to reorder", st_sec)
                 // Active columns (draggable up/down to reorder, click to toggle off)
                 for ci in 0..s.columns.len() {
                     let k = s.columns[ci].kind
@@ -3796,51 +3837,45 @@ priv fn draw_smart_dropdown_overlay(s: AppState, p: Palette, mut v: ui.View<Msg>
             v.on_click(Msg.CloseDropdown)
         }
         v.col("dd-wrap", ui.Box { w: .Fill, h: .Hug, align: .Start, style: st_wrap }) { mut v =>
-            v.col("dd-card", ui.Box { w: .Fixed { pt: 276.0 }, gap: 4.0, style: st_card }) { mut v =>
+            v.on_click(Msg.CloseDropdown)
+            v.col("dd-card", ui.Box { w: .Fixed { pt: 232.0 }, gap: 3.0, style: st_card }) { mut v =>
+                v.on_click(Msg.Noop)
+                v.on_input { move ev =>
+                    match ev.kind {
+                        .Wheel { dy, .. } => {
+                            if dy > 0.5 { .Send(Msg.ScrollDropdown { delta: -1i32 }) }
+                            else if dy < -0.5 { .Send(Msg.ScrollDropdown { delta: 1i32 }) }
+                            else { .Take }
+                        }
+                        _ => .Pass
+                    }
+                }
                 v.row("dd-search", ui.Box { w: .Fill, gap: 6.0, align: .Center, pad: ui.Insets.xy(2.0, 2.0) }) { mut v =>
                     v.icon("dd-sic", "magnifyingglass", ui.Size { w: 13.0, h: 13.0 }, ui.IconSpec { kind: .Symbol, weight: 1u8, pt_size: 12.0, tint: .Color { color: p.muted_fg }, overlay: true })
-                    v.field("dd-in", "Search options...", s.dropdown_query, ui.FieldSpec { h: .Fixed { pt: 26.0 }, style: st_in }) { move val =>
+                    v.field("dd-in", "Filter...", s.dropdown_query, ui.FieldSpec { h: .Fixed { pt: 26.0 }, style: st_in }) { move val =>
                         Msg.SetDropdownQuery { value: move val }
                     }
                 }
                 v.rect("dd-sep", ui.Box { w: .Fill, h: .Fixed { pt: 1.0 }, style: st_sep })
-                let st_dd_scroll = v.style(ui.Style { overlay: true, overscroll: .Stretch })
-                v.scroll("dd-list", ui.Box { w: .Fill, h: .Fixed { pt: 224.0 }, gap: 2.0, style: st_dd_scroll }) { mut v =>
+                v.col("dd-list", ui.Box { w: .Fill, gap: 1.0 }) { mut v =>
                     match target {
                         .RuleField { group_id, rule_id } => {
-                            let fields: Vec<(CriterionField, str)> = [
-                                (.Name, "Filename or display name"),
-                                (.TextContent, "Words inside document text"),
-                                (.Kind, "Video, image, PDF, audio, folder"),
-                                (.Extension, "File suffix like pdf, mp4, md"),
-                                (.Tag, "Finder color or custom tag"),
-                                (.ModifiedDate, "Date contents last changed"),
-                                (.FileSizeKb, "Size in kilobytes"),
-                                (.AnyAttribute, "Any Spotlight metadata field"),
+                            let fields: Vec<CriterionField> = [
+                                .Name, .TextContent, .Kind, .Extension, .Tag, .ModifiedDate, .FileSizeKb, .AnyAttribute,
                             ]
                             for fi in 0..fields.len() {
-                                let (f, desc) = fields[fi]
+                                let f = fields[fi]
                                 let lbl = f.label()
-                                if !q.is_empty() && !ascii_lower(lbl).contains(q) && !ascii_lower(desc).contains(q) { continue }
+                                if !q.is_empty() && !ascii_lower(lbl).contains(q) { continue }
                                 v.row("ddf-$fi", ui.Box { w: .Fill, justify: .SpaceBetween, align: .Center, style: st_row }) { mut v =>
                                     v.on_click(Msg.PickRuleField { group_id: group_id, rule_id: rule_id, field: f })
-                                    v.col("ddfc-$fi", ui.Box { w: .Fill, gap: 1.0 }) { mut v =>
-                                        v.text("ddft-$fi", lbl, st_txt)
-                                        v.text("ddfd-$fi", desc, st_sub)
-                                    }
+                                    v.text("ddft-$fi", lbl, st_txt)
                                 }
                             }
                         }
                         .RuleOp { group_id, rule_id } => {
                             let ops: Vec<RelOp> = [
-                                .Contains,
-                                .Is,
-                                .IsNot,
-                                .BeginsWith,
-                                .EndsWith,
-                                .WithinLastDays,
-                                .GreaterThan,
-                                .LessThan,
+                                .Contains, .Is, .IsNot, .BeginsWith, .EndsWith, .WithinLastDays, .GreaterThan, .LessThan,
                             ]
                             for oi in 0..ops.len() {
                                 let o = ops[oi]
@@ -3853,31 +3888,36 @@ priv fn draw_smart_dropdown_overlay(s: AppState, p: Palette, mut v: ui.View<Msg>
                             }
                         }
                         .RuleKindVal { group_id, rule_id } => {
-                            let kinds: Vec<(str, str, str)> = [
-                                ("video", "Movies & clips (mp4, mov, webm)", "film"),
-                                ("image", "Photos & graphics (png, jpg, heic)", "photo"),
-                                ("pdf", "PDF documents", "doc.richtext"),
-                                ("audio", "Music & recordings (mp3, wav, m4a)", "waveform"),
-                                ("document", "Word, Pages, Markdown, RTF", "doc.text"),
-                                ("folder", "Directories", "folder"),
-                                ("archive", "Zip, tar, gzip archives", "archivebox"),
-                                ("presentation", "Keynote & PowerPoint decks", "play.rectangle"),
-                                ("spreadsheet", "Excel, Numbers, CSV", "tablecells"),
-                                ("font", "TTF, OTF, WOFF fonts", "textformat"),
-                                ("code", "Source code files", "chevron.left.forwardslash.chevron.right"),
-                                ("application", "macOS .app bundles", "app.dashed"),
+                            let kinds: Vec<(str, str)> = [
+                                ("video", "film"),
+                                ("image", "photo"),
+                                ("pdf", "doc.richtext"),
+                                ("audio", "waveform"),
+                                ("document", "doc.text"),
+                                ("folder", "folder"),
+                                ("archive", "archivebox"),
+                                ("presentation", "play.rectangle"),
+                                ("spreadsheet", "tablecells"),
+                                ("font", "textformat"),
+                                ("code", "chevron.left.forwardslash.chevron.right"),
+                                ("application", "app.dashed"),
                             ]
+                            let matched: Vec<u64> = []
                             for ki in 0..kinds.len() {
-                                let (kv_r, kdesc, kic) = kinds[ki]
+                                let (kv_r, _) = kinds[ki]
+                                if q.is_empty() || ascii_lower(kv_r).contains(q) { matched.push(ki) }
+                            }
+                            let max_vis: u64 = 8u64
+                            let start = if matched.len() > max_vis && s.dd_scroll > matched.len() - max_vis { matched.len() - max_vis } else if matched.len() <= max_vis { 0u64 } else { s.dd_scroll }
+                            let end = if start + max_vis < matched.len() { start + max_vis } else { matched.len() }
+                            for mi in start..end {
+                                let ki = matched[mi]
+                                let (kv_r, kic) = kinds[ki]
                                 let kv = kv_r.clone()
-                                if !q.is_empty() && !ascii_lower(kv).contains(q) && !ascii_lower(kdesc).contains(q) { continue }
                                 v.row("ddk-$ki", ui.Box { w: .Fill, gap: 8.0, align: .Center, style: st_row }) { mut v =>
                                     v.on_click(Msg.PickRuleValue { group_id: group_id, rule_id: rule_id, value: kv.clone() })
                                     v.icon("ddkic-$ki", kic, ui.Size { w: 14.0, h: 14.0 }, ui.IconSpec { kind: .Symbol, weight: 1u8, pt_size: 13.0, tint: .Color { color: p.tint_blue }, overlay: true })
-                                    v.col("ddkc-$ki", ui.Box { w: .Fill, gap: 1.0 }) { mut v =>
-                                        v.text("ddkt-$ki", kv, st_txt)
-                                        v.text("ddkd-$ki", kdesc, st_sub)
-                                    }
+                                    v.text("ddkt-$ki", kv, st_txt)
                                 }
                             }
                             if !q.is_empty() {
@@ -3889,22 +3929,14 @@ priv fn draw_smart_dropdown_overlay(s: AppState, p: Palette, mut v: ui.View<Msg>
                             }
                         }
                         .PostFilterMode => {
-                            let modes: Vec<(PostFilterMode, str)> = [
-                                (.Contains, "Filename or path includes text"),
-                                (.Excludes, "Hide rows matching text"),
-                                (.RegexInclude, "Match regular expression"),
-                                (.RegexExclude, "Exclude regular expression"),
-                            ]
+                            let modes: Vec<PostFilterMode> = [.Contains, .Excludes, .RegexInclude, .RegexExclude]
                             for mi in 0..modes.len() {
-                                let (m, desc) = modes[mi]
+                                let m = modes[mi]
                                 let lbl = m.label()
-                                if !q.is_empty() && !ascii_lower(lbl).contains(q) && !ascii_lower(desc).contains(q) { continue }
-                                v.row("ddm-$mi", ui.Box { w: .Fill, gap: 1.0, style: st_row }) { mut v =>
+                                if !q.is_empty() && !ascii_lower(lbl).contains(q) { continue }
+                                v.row("ddm-$mi", ui.Box { w: .Fill, align: .Center, style: st_row }) { mut v =>
                                     v.on_click(Msg.PickPostFilterMode { mode: m })
-                                    v.col("ddmc-$mi", ui.Box { w: .Fill, gap: 1.0 }) { mut v =>
-                                        v.text("ddmt-$mi", lbl, st_txt)
-                                        v.text("ddmd-$mi", desc, st_sub)
-                                    }
+                                    v.text("ddmt-$mi", lbl, st_txt)
                                 }
                             }
                         }
@@ -3955,11 +3987,23 @@ priv fn draw_attr_picker_overlay(s: AppState, p: Palette, mut v: ui.View<Msg>) {
             v.on_click(Msg.CloseAttrPicker)
         }
         v.col("attr-wrap", ui.Box { w: .Fill, h: .Hug, align: .Center, style: st_wrap }) { mut v =>
+            v.on_click(Msg.CloseAttrPicker)
             v.col("attr-card", ui.Box { w: .Fixed { pt: 680.0 }, gap: 10.0, style: st_card }) { mut v =>
+                v.on_click(Msg.Noop)
+                v.on_input { move ev =>
+                    match ev.kind {
+                        .Wheel { dy, .. } => {
+                            if dy > 0.5 { .Send(Msg.ScrollAttrPicker { delta: -1i32 }) }
+                            else if dy < -0.5 { .Send(Msg.ScrollAttrPicker { delta: 1i32 }) }
+                            else { .Take }
+                        }
+                        _ => .Pass
+                    }
+                }
                 v.row("attr-top", ui.Box { w: .Fill, justify: .SpaceBetween, align: .Center }) { mut v =>
-                    v.text("attr-title", "Select column attributes", st_title)
+                    v.text("attr-title", "Columns", st_title)
                     v.row("attr-search", ui.Box { w: .Fixed { pt: 220.0 }, gap: 6.0, align: .Center }) { mut v =>
-                        v.field("attr-in", "Search attributes...", s.attr_picker_query, ui.FieldSpec { h: .Fixed { pt: 28.0 }, style: st_in }) { move val =>
+                        v.field("attr-in", "Search...", s.attr_picker_query, ui.FieldSpec { h: .Fixed { pt: 28.0 }, style: st_in }) { move val =>
                             Msg.SetAttrPickerQuery { value: move val }
                         }
                     }
@@ -3969,31 +4013,36 @@ priv fn draw_attr_picker_overlay(s: AppState, p: Palette, mut v: ui.View<Msg>) {
                     v.col("ath-2", ui.Box { w: .Fill }) { mut v => v.text("ath-2t", "Description", st_th_txt) }
                     v.col("ath-3", ui.Box { w: .Fixed { pt: 64.0 }, align: .Center }) { mut v => v.text("ath-3t", "In Menu", st_th_txt) }
                 }
-                let st_attr_scroll = v.style(ui.Style { overlay: true, overscroll: .Stretch })
-                v.scroll("attr-list", ui.Box { w: .Fill, h: .Fixed { pt: 340.0 }, style: st_attr_scroll }) { mut v =>
-                    let shown: u64 = 0u64
-                    for ai in 0..all_k.len() {
-                        let k = all_k[ai]
-                        let lbl = k.label()
-                        let desc = k.description()
-                        if !q.is_empty() && !ascii_lower(lbl).contains(q) && !ascii_lower(desc).contains(q) { continue }
+                let matched_k: Vec<ColumnKind> = []
+                for ai in 0..all_k.len() {
+                    let k = all_k[ai]
+                    if q.is_empty() || ascii_lower(k.label()).contains(q) || ascii_lower(k.description()).contains(q) {
+                        matched_k.push(k)
+                    }
+                }
+                let page_sz: u64 = 10u64
+                let max_off: u64 = if matched_k.len() > page_sz { matched_k.len() - page_sz } else { 0u64 }
+                let off: u64 = if s.attr_scroll > max_off { max_off } else { s.attr_scroll }
+                let end: u64 = if off + page_sz < matched_k.len() { off + page_sz } else { matched_k.len() }
+                v.col("attr-list", ui.Box { w: .Fill, h: .Fixed { pt: 320.0 } }) { mut v =>
+                    for mi in off..end {
+                        let k = matched_k[mi]
                         let in_menu = false
                         for mk in s.menu_columns {
                             if mk == k { in_menu = true }
                         }
-                        let is_alt = (shown % 2u64) == 1u64
-                        shown += 1u64
-                        v.row("ar-$ai", ui.Box { w: .Fill, gap: 10.0, align: .Center, style: if is_alt { st_row_alt } else { st_row } }) { mut v =>
+                        let is_alt = ((mi - off) % 2u64) == 1u64
+                        v.row("ar-$mi", ui.Box { w: .Fill, gap: 10.0, align: .Center, style: if is_alt { st_row_alt } else { st_row } }) { mut v =>
                             v.on_click(Msg.ToggleMenuColumn { kind: k })
-                            v.row("ar-n-$ai", ui.Box { w: .Fixed { pt: 168.0 }, style: st_clip }) { mut v =>
-                                v.text_box("ar-nt-$ai", lbl, .Hug, .Fixed { pt: 18.0 }, st_name)
+                            v.row("ar-n-$mi", ui.Box { w: .Fixed { pt: 168.0 }, style: st_clip }) { mut v =>
+                                v.text_box("ar-nt-$mi", k.label(), .Hug, .Fixed { pt: 18.0 }, st_name)
                             }
-                            v.row("ar-d-$ai", ui.Box { w: .Fill, style: st_clip }) { mut v =>
-                                v.text_box("ar-dt-$ai", desc, .Hug, .Fixed { pt: 18.0 }, st_desc)
+                            v.row("ar-d-$mi", ui.Box { w: .Fill, style: st_clip }) { mut v =>
+                                v.text_box("ar-dt-$mi", k.description(), .Hug, .Fixed { pt: 18.0 }, st_desc)
                             }
-                            v.row("ar-c-$ai", ui.Box { w: .Fixed { pt: 64.0 }, justify: .Center, align: .Center }) { mut v =>
+                            v.row("ar-c-$mi", ui.Box { w: .Fixed { pt: 64.0 }, justify: .Center, align: .Center }) { mut v =>
                                 v.icon(
-                                    "ar-ck-$ai",
+                                    "ar-ck-$mi",
                                     if in_menu { "checkmark.square.fill" } else { "square" },
                                     ui.Size { w: 16.0, h: 16.0 },
                                     ui.IconSpec { kind: .Symbol, weight: 1u8, pt_size: 15.0, tint: .Color { color: if in_menu { p.tint_blue } else { p.muted_fg } }, overlay: true },
@@ -4004,7 +4053,15 @@ priv fn draw_attr_picker_overlay(s: AppState, p: Palette, mut v: ui.View<Msg>) {
                 }
                 v.rect("attr-sep", ui.Box { w: .Fill, h: .Fixed { pt: 1.0 }, style: st_sep })
                 v.row("attr-foot", ui.Box { w: .Fill, justify: .SpaceBetween, align: .Center }) { mut v =>
-                    v.button_styled("attr-rst", "Reset Default Menu", st_btn, Msg.ResetMenuColumns)
+                    v.row("attr-fl", ui.Box { w: .Hug, gap: 8.0, align: .Center }) { mut v =>
+                        v.button_styled("attr-rst", "Reset", st_btn, Msg.ResetMenuColumns)
+                        if matched_k.len() > page_sz {
+                            let s1 = off + 1u64
+                            v.text("attr-pg", "$s1–$end of ${matched_k.len()}", st_desc)
+                            v.button_styled("attr-up", "↑", st_btn, Msg.ScrollAttrPicker { delta: -1i32 })
+                            v.button_styled("attr-dn", "↓", st_btn, Msg.ScrollAttrPicker { delta: 1i32 })
+                        }
+                    }
                     v.button_styled("attr-ok", "Done", st_prim, Msg.CloseAttrPicker)
                 }
             }
