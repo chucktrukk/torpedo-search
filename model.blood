@@ -202,6 +202,7 @@ pub struct SearchTemplate {
 pub struct SavedStore {
     pub templates: Vec<SearchTemplate> = []
     pub tag_classes: Vec<TagClass> = []
+    pub default_template: str = ""
 }
 
 @derive(Eq, Show)

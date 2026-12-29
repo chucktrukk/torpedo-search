@@ -19,11 +19,28 @@ pub struct CliAiOutput {
     pub results: Vec<SearchResult>
 }
 
+@derive(std.Json)
+pub struct CliReadOutput {
+    pub path: str
+    pub meta: FileMeta
+    pub text: str
+}
+
+@derive(std.Json)
+pub struct CliDefaultOutput {
+    pub default_template: str
+}
+
 priv fn write_stdout(s: str) needs { std.sys.Stdio } {
     let _ = try std.sys.Stdio.write_out(std.bytes.of_str(s).view_of())
 }
 
-priv fn print_cli_help() -> u8 needs { std.sys.Stdio } {
+priv fn print_cli_help(as_json: bool) -> u8 needs { std.sys.Stdio } {
+    if as_json {
+        let j = "{\"name\":\"torpedo-search\",\"commands\":[\"search [QUERY] [--scope PATH] [--exclude PATH] [--tag TAG] [--filter TEXT] [--regex PAT] [--sort name|kind|modified|created|used|size] [--desc] [--limit N] [--json]\",\"template list [--json]\",\"template run <NAME> [--limit N] [--json]\",\"tags list [--json]\",\"tags run <CLASS> [--json]\",\"default show [--json]\",\"default set <TEMPLATE_NAME>\",\"preview <PATH> [--terms a,b] [--json]\",\"read <PATH> [--json]\",\"ai <REQUEST> [--run] [--json]\",\"--bench\"]}\n"
+        write_stdout(j)
+        return 0u8
+    }
     let help = """
 Torpedo Search CLI & GUI (same engine, templates, tag classes, previews, and AI builder)
 
@@ -34,9 +51,13 @@ Usage:
   torpedo-search template run <NAME> [--json]     Run a saved template by name
   torpedo-search tags list [--json]               List saved tag classes
   torpedo-search tags run <CLASS> [--json]        Search files matching a saved tag class
+  torpedo-search default show [--json]            Show startup default template
+  torpedo-search default set <NAME>               Set startup default template
   torpedo-search preview <PATH> [--terms a,b] [--json]
                                                   Extract MDItem metadata + matched text snippets
+  torpedo-search read <PATH> [--json]             Extract full document text + metadata (PDF, Office, Markdown, text)
   torpedo-search ai "<REQUEST>" [--run] [--json]  Build (and optionally run) search via OpenCode
+  torpedo-search --help [--json]                  Print human or JSON command schema
   torpedo-search --bench                          Benchmark built-in templates
 
 Search options:
@@ -193,7 +214,7 @@ priv fn cli_template(args: Vec<str>) -> u8 needs { MdBridge, std.sys.Env, std.sy
         return 1u8
     }
 
-    print_cli_help()
+    print_cli_help(false)
 }
 
 priv fn cli_tags(args: Vec<str>) -> u8 needs { MdBridge, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
@@ -239,11 +260,75 @@ priv fn cli_tags(args: Vec<str>) -> u8 needs { MdBridge, std.sys.Env, std.sys.Fs
         return 1u8
     }
 
-    print_cli_help()
+    print_cli_help(false)
+}
+
+priv fn cli_default(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    let store = load_store()
+    let sub = if args.len() > 1u64 { args[1].clone() } else { "show" }
+    let as_json = args.contains("--json")
+    if sub == "show" {
+        let cur = if store.default_template.is_empty() { "Recent Files" } else { store.default_template.clone() }
+        if as_json {
+            let j = std.json.encode(CliDefaultOutput { default_template: move cur })
+            write_stdout("$j\n")
+        } else {
+            write_stdout("$cur\n")
+        }
+        return 0u8
+    }
+    if sub == "set" && args.len() > 2u64 {
+        let target = args[2]
+        for t in store.templates {
+            if t.name == target {
+                store.default_template = target.clone()
+                let _ = save_store(store)
+                if as_json {
+                    let j = std.json.encode(CliDefaultOutput { default_template: target.clone() })
+                    write_stdout("$j\n")
+                } else {
+                    write_stdout("Default search set to: $target\n")
+                }
+                return 0u8
+            }
+        }
+        write_stdout("{\"error\":\"Template not found\"}\n")
+        return 1u8
+    }
+    print_cli_help(false)
+}
+
+priv fn cli_read(args: Vec<str>) -> u8 needs { MdBridge, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    if args.len() < 2u64 { return print_cli_help(false) }
+    let path = args[1]
+    let as_json = args.contains("--json")
+    let meta = read_file_meta(path)
+    let text = std.sys.Fs.read_text(path) catch { _ => "" }
+    if text.is_empty() && !meta.is_dir {
+        let (pv, pgen) = begin_file_preview(path, [])
+        if pgen != 0u64 {
+            for _ in 0..80 {
+                if poll_file_preview(pgen, mut pv, []) { break }
+                let sc = std.sys.command("/bin/sleep")
+                sc.args.push("0.04")
+                let _: Option<std.sys.Output> = try std.sys.Process.run(sc)
+            }
+        }
+        let lines: Vec<str> = []
+        for sn in pv.lines { lines.push(sn.text.clone()) }
+        text = std.text.join(lines, "\n")
+    }
+    if as_json {
+        let j = std.json.encode(CliReadOutput { path: path.clone(), meta: move meta, text: move text })
+        write_stdout("$j\n")
+        return 0u8
+    }
+    write_stdout("$text\n")
+    0u8
 }
 
 priv fn cli_preview(args: Vec<str>) -> u8 needs { MdBridge, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
-    if args.len() < 2u64 { return print_cli_help() }
+    if args.len() < 2u64 { return print_cli_help(false) }
     let path = args[1]
     let as_json = args.contains("--json")
     let terms: Vec<str> = []
@@ -277,7 +362,7 @@ priv fn cli_preview(args: Vec<str>) -> u8 needs { MdBridge, std.sys.Fs, std.sys.
 }
 
 priv fn cli_ai(args: Vec<str>) -> u8 needs { MdBridge, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
-    if args.len() < 2u64 { return print_cli_help() }
+    if args.len() < 2u64 { return print_cli_help(false) }
     let home = std.sys.Env.var("HOME") ?? ""
     let do_run = args.contains("--run")
     let as_json = args.contains("--json")
@@ -341,11 +426,13 @@ priv fn cli_ai(args: Vec<str>) -> u8 needs { MdBridge, std.sys.Env, std.sys.Fs, 
 pub fn dispatch_cli(args: Vec<str>) -> Option<u8> needs { MdBridge, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
     if args.is_empty() { return .None }
     let cmd = args[0]
-    if cmd == "--help" || cmd == "-h" || cmd == "help" { return .Some(print_cli_help()) }
+    if cmd == "--help" || cmd == "-h" || cmd == "help" { return .Some(print_cli_help(args.contains("--json"))) }
     if cmd == "search" { return .Some(cli_search(args)) }
     if cmd == "template" { return .Some(cli_template(args)) }
     if cmd == "tags" { return .Some(cli_tags(args)) }
+    if cmd == "default" { return .Some(cli_default(args)) }
     if cmd == "preview" { return .Some(cli_preview(args)) }
+    if cmd == "read" { return .Some(cli_read(args)) }
     if cmd == "ai" { return .Some(cli_ai(args)) }
     .None
 }

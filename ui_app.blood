@@ -53,6 +53,7 @@ pub enum Msg {
     SaveCurrentAsTemplate
     ToggleTemplateMenu { idx: u64 }
     CloseSidebarMenus
+    SetDefaultTemplate { idx: u64 }
     UpdateTemplate { idx: u64 }
     StartRenameTemplate { idx: u64 }
     SetRenameTemplateInput { value: str }
@@ -189,6 +190,22 @@ pub struct AppState {
 
 pub fn initial_state(move store: SavedStore) -> AppState {
     let st = AppState { store: move store }
+    if !st.store.default_template.is_empty() {
+        for i in 0..st.store.templates.len() {
+            if st.store.templates[i].name == st.store.default_template {
+                let t = st.store.templates[i].clone()
+                st.active_title = t.name.clone()
+                st.quick_query = t.quick_query.clone()
+                st.root_group = t.root_group.clone()
+                st.search_scopes = t.search_scopes.clone()
+                st.exclude_paths = t.exclude_paths.clone()
+                st.active_tags = t.active_tags.clone()
+                st.post_filter = t.post_filter.clone()
+                st.show_post_filter = !st.post_filter.pattern.is_empty()
+                break
+            }
+        }
+    }
     recompute_query_preview(mut st)
     st
 }
@@ -712,6 +729,15 @@ pub fn reduce_pure(mut s: AppState, move msg: Msg) -> u8 {
             s.tpl_menu_idx = .None
             s.tpl_rename_idx = .None
             s.tc_edit_idx = .None
+            0u8
+        }
+        .SetDefaultTemplate { idx } => {
+            if idx < s.store.templates.len() {
+                s.store.default_template = s.store.templates[idx].name.clone()
+                s.tpl_menu_idx = .None
+                s.status_notice = "Default search updated"
+                return 2u8
+            }
             0u8
         }
         .UpdateTemplate { idx } => {
@@ -1589,6 +1615,12 @@ priv fn draw_sidebar_popover_overlay(s: AppState, p: Palette, mut v: ui.View<Msg
                         }
                     }
                 } else {
+                    let is_def = s.store.default_template == t.name
+                    v.row("tpl-pop-def", ui.Box { w: .Fill, gap: 8.0, align: .Center, style: st_row }) { mut v =>
+                        v.on_click(Msg.SetDefaultTemplate { idx: i })
+                        v.icon("tpl-pop-dfic", if is_def { "star.fill" } else { "star" }, ui.Size { w: 13.0, h: 13.0 }, ui.IconSpec { kind: .Symbol, weight: 1u8, pt_size: 12.0, tint: .Color { color: p.tint_amber }, overlay: true })
+                        v.text("tpl-pop-dftx", if is_def { "Default search" } else { "Set as default" }, st_txt)
+                    }
                     v.row("tpl-pop-upd", ui.Box { w: .Fill, gap: 8.0, align: .Center, style: st_row }) { mut v =>
                         v.on_click(Msg.UpdateTemplate { idx: i })
                         v.icon("tpl-pop-uic", "arrow.triangle.2.circlepath", ui.Size { w: 13.0, h: 13.0 }, ui.IconSpec { kind: .Symbol, weight: 1u8, pt_size: 12.0, tint: .Color { color: p.tint_blue }, overlay: true })
@@ -1827,6 +1859,9 @@ priv fn draw_sidebar(s: AppState, p: Palette, mut tip: str, mut v: ui.View<Msg>)
                         v.row("tpl-l-$i", ui.Box { w: .Hug, gap: 8.0, align: .Center }) { mut v =>
                             v.system_symbol("tpl-ic-$i", ic, 14.0, 13.0, 1u8, .Color { color: ic_col })
                             v.text("tpl-tx-$i", t.name, st_item_txt)
+                            if s.store.default_template == t.name {
+                                v.system_symbol("tpl-def-$i", "star.fill", 10.0, 9.5, 1u8, .Color { color: p.tint_amber })
+                            }
                         }
                         draw_icon_btn("tpl-m-$i", "ellipsis", p.muted_fg, "", st_dots, st_count_txt, Msg.ToggleTemplateMenu { idx: i }, mut v)
                         if v.hover_within(v.last_id()) { tip = "Edit, rename, or delete template" }
