@@ -31,7 +31,7 @@ priv fn run_cli_benchmark() -> u8 needs { MdBridge, std.sys.Env, std.sys.Fs, std
 }
 
 priv fn load_thumb_sync(mut st: AppState, mut sh: ui.Window, path: str) needs { MdBridge, std.sys.Process, ui.WindowHost } {
-    let tgen = start_thumb_async(path, 680u32, 480u32)
+    let tgen = start_thumb_async(path, 680u32, 480u32, st.pdf_page)
     if tgen == 0u64 { return }
     for _ in 0..40 {
         let tp = poll_thumb_async(tgen)
@@ -82,6 +82,14 @@ priv fn render_screenshot(mode: str, out_path: str) -> u8 needs { MdBridge, std.
         st.root_group.subgroups[0].rules[1] = CriterionRule { id: sub_r2, field: .Extension, op: .Is, value: "md" }
         st.search_scopes = ["~/Sites/torpedo-search", "~/Sites/houdahspot-re"]
         recompute_query_preview(mut st)
+    } else if mode == "grid" {
+        let _ = reduce_pure(mut st, move Msg.ApplyTemplate { idx: 1u64 })
+        st.grid_view = true
+        let _ = reduce_pure(mut st, move Msg.NewTab)
+        let _ = reduce_pure(mut st, move Msg.SelectTab { idx: 0u64 })
+    } else if mode == "palette" {
+        let _ = reduce_pure(mut st, move Msg.ApplyTemplate { idx: 1u64 })
+        st.show_palette = true
     } else if mode == "pop" {
         let _ = reduce_pure(mut st, move Msg.ApplyTemplate { idx: 1u64 })
         st.tpl_menu_idx = .Some(1u64)

@@ -814,10 +814,12 @@ static uint8_t *render_cgimage_rgba(CGImageRef img, uint32_t max_w, uint32_t max
     return buf;
 }
 
-static uint8_t *render_pdf_page1_rgba(CFURLRef url, uint32_t max_w, uint32_t max_h, uint32_t *out_w, uint32_t *out_h) {
+static uint8_t *render_pdf_page_rgba(CFURLRef url, uint32_t page_no, uint32_t max_w, uint32_t max_h, uint32_t *out_w, uint32_t *out_h) {
     CGPDFDocumentRef doc = CGPDFDocumentCreateWithURL(url);
     if (!doc) return NULL;
-    CGPDFPageRef page = CGPDFDocumentGetPage(doc, 1);
+    size_t total = CGPDFDocumentGetNumberOfPages(doc);
+    size_t idx = (page_no >= 1 && (size_t)page_no <= total) ? (size_t)page_no : 1;
+    CGPDFPageRef page = CGPDFDocumentGetPage(doc, idx);
     if (!page) { CGPDFDocumentRelease(doc); return NULL; }
 
     CGRect box = CGPDFPageGetBoxRect(page, kCGPDFCropBox);
@@ -862,7 +864,7 @@ static uint8_t *render_pdf_page1_rgba(CFURLRef url, uint32_t max_w, uint32_t max
     return buf;
 }
 
-uint64_t ts_thumb_start(const uint8_t *path_ptr, size_t path_len, uint32_t max_w, uint32_t max_h) {
+uint64_t ts_thumb_start(const uint8_t *path_ptr, size_t path_len, uint32_t max_w, uint32_t max_h, uint32_t page_no) {
     if (!g_thumb.queue) {
         g_thumb.queue = dispatch_queue_create("com.torpedo.thumb", DISPATCH_QUEUE_SERIAL);
     }
@@ -896,7 +898,7 @@ uint64_t ts_thumb_start(const uint8_t *path_ptr, size_t path_len, uint32_t max_w
         CFURLRef url = CFURLCreateFromFileSystemRepresentation(kCFAllocatorDefault, (const UInt8 *)pcopy, (CFIndex)strlen(pcopy), false);
         if (url) {
             if (has_ci_suffix(pcopy, ".pdf")) {
-                rgba = render_pdf_page1_rgba(url, max_w, max_h, &tw, &th);
+                rgba = render_pdf_page_rgba(url, page_no, max_w, max_h, &tw, &th);
             } else {
                 CGImageSourceRef src = CGImageSourceCreateWithURL(url, NULL);
                 if (src && CGImageSourceGetCount(src) > 0) {

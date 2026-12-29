@@ -156,10 +156,10 @@ pub enum PostFilterMode {
 
 pub fn PostFilterMode.label(v: PostFilterMode) -> str {
     match v {
-        .Contains => "Filter text"
-        .Excludes => "Exclude text"
-        .RegexInclude => "Regex match"
-        .RegexExclude => "Regex exclude"
+        .Contains => "Contains"
+        .Excludes => "Excludes"
+        .RegexInclude => "Regex"
+        .RegexExclude => "Not regex"
     }
 }
 
@@ -199,10 +199,51 @@ pub struct SearchTemplate {
 }
 
 @derive(Eq, Show, std.Json)
+pub struct WorkspacePrefs {
+    pub dark: bool = false
+    pub filters_on_left: bool = false
+    pub show_preview_pane: bool = true
+    pub grid_view: bool = false
+    pub sidebar_w: f32 = 228.0
+    pub left_filters_w: f32 = 340.0
+    pub preview_w: f32 = 380.0
+    pub columns: Vec<TableColumn> = default_table_columns()
+    pub sort_col: ColumnKind = .Name
+    pub sort_asc: bool = true
+}
+
+@derive(Eq, Show, std.Json)
 pub struct SavedStore {
     pub templates: Vec<SearchTemplate> = []
     pub tag_classes: Vec<TagClass> = []
     pub default_template: str = ""
+    pub prefs: WorkspacePrefs = WorkspacePrefs {}
+}
+
+@derive(Eq, Show)
+pub struct SearchTab {
+    pub id: u64
+    pub title: str
+    pub quick_query: str = ""
+    pub root_group: CriteriaGroup
+    pub search_scopes: Vec<str> = ["~"]
+    pub exclude_paths: Vec<str> = ["~/Library"]
+    pub active_tags: Vec<str> = []
+    pub tags_match_all: bool = false
+    pub post_filter: PostFilter = PostFilter {}
+    pub results: Vec<SearchResult> = []
+    pub selected_idx: Option<u64> = .None
+    pub has_searched: bool = false
+}
+
+@derive(Eq, Show)
+pub struct HistoryEntry {
+    pub title: str
+    pub quick_query: str
+    pub root_group: CriteriaGroup
+    pub search_scopes: Vec<str>
+    pub exclude_paths: Vec<str>
+    pub active_tags: Vec<str>
 }
 
 @derive(Eq, Show)
@@ -219,7 +260,7 @@ pub struct ParsedQuickQuery {
     pub tokens: Vec<ParsedToken>
 }
 
-@derive(Copy, Eq, Show, Hash)
+@derive(Copy, Eq, Show, Hash, std.Json)
 pub enum ColumnKind {
     Name
     Kind
@@ -263,7 +304,7 @@ pub fn ColumnKind.default_width(c: ColumnKind) -> f32 {
     }
 }
 
-@derive(Copy, Eq, Show)
+@derive(Copy, Eq, Show, std.Json)
 pub struct TableColumn {
     pub kind: ColumnKind
     pub width: f32
