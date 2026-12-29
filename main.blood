@@ -304,6 +304,13 @@ pub fn main() -> u8 {
 
                 if is_child_window {
                     let _ = sh.set_dock_icon_visible(false)
+                    if args.len() >= 4u64 && args[1] == "--pos" {
+                        let px: Option<i64> = try std.num.parse_i64(args[2])
+                        let py: Option<i64> = try std.num.parse_i64(args[3])
+                        if px is .Some(xv) && py is .Some(yv) {
+                            set_window_origin(xv.to_f64(), yv.to_f64())
+                        }
+                    }
                 }
 
                 if !state.results.is_empty() {

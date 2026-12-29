@@ -1585,9 +1585,50 @@ static MenuHub g_menu = {
     .target = NULL,
 };
 
+void ts_menu_set_window_origin(double x, double y) {
+    Class app_cls = objc_getClass("NSApplication");
+    if (!app_cls) return;
+    id app = ((id (*)(id, SEL))objc_msgSend)((id)app_cls, sel_registerName("sharedApplication"));
+    if (!app) return;
+    id wins = ((id (*)(id, SEL))objc_msgSend)(app, sel_registerName("windows"));
+    if (!wins) return;
+    unsigned long wc = ((unsigned long (*)(id, SEL))objc_msgSend)(wins, sel_registerName("count"));
+    if (wc == 0) return;
+    id win = ((id (*)(id, SEL, unsigned long))objc_msgSend)(wins, sel_registerName("objectAtIndex:"), 0);
+    if (!win) return;
+    CGPoint pt = {x, y};
+    ((void (*)(id, SEL, CGPoint))objc_msgSend)(win, sel_registerName("setFrameOrigin:"), pt);
+}
+
 static void ts_open_new_window_async(void) {
+    double nx = -1.0;
+    double ny = -1.0;
+    Class app_cls = objc_getClass("NSApplication");
+    if (app_cls) {
+        id app = ((id (*)(id, SEL))objc_msgSend)((id)app_cls, sel_registerName("sharedApplication"));
+        id win = app ? ((id (*)(id, SEL))objc_msgSend)(app, sel_registerName("keyWindow")) : NULL;
+        if (!win && app) {
+            id wins = ((id (*)(id, SEL))objc_msgSend)(app, sel_registerName("windows"));
+            if (wins && ((unsigned long (*)(id, SEL))objc_msgSend)(wins, sel_registerName("count")) > 0) {
+                win = ((id (*)(id, SEL, unsigned long))objc_msgSend)(wins, sel_registerName("objectAtIndex:"), 0);
+            }
+        }
+        if (win) {
+            CGRect f = ((CGRect (*)(id, SEL))objc_msgSend)(win, sel_registerName("frame"));
+            nx = (double)f.origin.x - 28.0;
+            ny = (double)f.origin.y - 28.0;
+            if (nx < 16.0) nx = 16.0;
+            if (ny < 40.0) ny = 40.0;
+        }
+    }
     dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
-        (void)system("'/Applications/Torpedo Search.app/Contents/MacOS/Torpedo Search' --child-window >/dev/null 2>&1 &");
+        char cmd[512];
+        if (nx >= 0.0 && ny >= 0.0) {
+            snprintf(cmd, sizeof(cmd), "'/Applications/Torpedo Search.app/Contents/MacOS/Torpedo Search' --child-window --pos %.0f %.0f >/dev/null 2>&1 &", nx, ny);
+        } else {
+            snprintf(cmd, sizeof(cmd), "'/Applications/Torpedo Search.app/Contents/MacOS/Torpedo Search' --child-window >/dev/null 2>&1 &");
+        }
+        (void)system(cmd);
     });
 }
 

@@ -26,6 +26,7 @@ pub extern service MdBridge {
     fn menu_install() -> u64 = "ts_menu_install"
     fn menu_poll(@ptr mut rev: [u64]) -> u32 = "ts_menu_poll"
     fn menu_open_new_window() = "ts_menu_open_new_window"
+    fn menu_set_window_origin(x: f64, y: f64) = "ts_menu_set_window_origin"
 }
 
 pub fn sync_extra_columns_mask(cols: Vec<TableColumn>) needs { MdBridge } {
@@ -227,6 +228,10 @@ pub fn start_thumb_async(path: str, max_w: u32, max_h: u32, page_no: u32) -> u64
 
 pub fn open_new_window() needs { MdBridge } {
     MdBridge.menu_open_new_window()
+}
+
+pub fn set_window_origin(x: f64, y: f64) needs { MdBridge } {
+    MdBridge.menu_set_window_origin(x, y)
 }
 
 pub struct ThumbPoll {
