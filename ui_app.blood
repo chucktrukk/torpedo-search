@@ -3925,40 +3925,52 @@ priv fn draw_subgroup_block(
     }
     let st_rail = v.style(ui.Style { bg: .Some(rail_col), radius: 999.0 })
 
-    v.col("sub-$gi", ui.Box { w: .Fill, gap: 5.0, pad: ui.Insets { left: 0.0, top: 3.0, right: 0.0, bottom: 2.0, specified: true } }) { mut v =>
-        v.row("sub-hdr-$gi", ui.Box { w: .Fill, h: .Fixed { pt: 28.0 }, justify: .SpaceBetween, align: .Center }) { mut v =>
-            v.row("sub-hdr-l-$gi", ui.Box { w: .Hug, gap: 6.0, align: .Center }) { mut v =>
-                v.row("sub-op-$gi", ui.Box { w: .Fixed { pt: 64.0 }, h: .Fixed { pt: 26.0 }, justify: .SpaceBetween, align: .Center, style: st_op_pill }) { mut v =>
+    let st_sub_anim = v.style(ui.Style {
+        animate: true
+        fade_enter: true
+        fade_exit: true
+        enter_dy: -4.0
+        group_opacity: true
+        transition: tr_layout()
+    })
+    let sid = sub.id
+
+    v.col("sub-$sid", ui.Box { w: .Fill, gap: 5.0, pad: ui.Insets { left: 0.0, top: 3.0, right: 0.0, bottom: 2.0, specified: true }, style: st_sub_anim }) { mut v =>
+        v.row("sub-hdr-$sid", ui.Box { w: .Fill, h: .Fixed { pt: 28.0 }, justify: .SpaceBetween, align: .Center }) { mut v =>
+            v.row("sub-hdr-l-$sid", ui.Box { w: .Hug, gap: 6.0, align: .Center }) { mut v =>
+                v.row("sub-op-$sid", ui.Box { w: .Fixed { pt: 64.0 }, h: .Fixed { pt: 26.0 }, justify: .SpaceBetween, align: .Center, style: st_op_pill }) { mut v =>
                     v.on_click(Msg.OpenDropdown { target: .SubgroupBoolOp { group_id: sub.id } })
-                    v.text("sub-optx-$gi", sub_lbl, st_op_pill_tx)
-                    v.system_symbol("sub-opch-$gi", "chevron.up.chevron.down", 9.0, 9.0, 1u8, .Color { color: p.muted_fg })
+                    v.text("sub-optx-$sid", sub_lbl, st_op_pill_tx)
+                    v.system_symbol("sub-opch-$sid", "chevron.up.chevron.down", 9.0, 9.0, 1u8, .Color { color: p.muted_fg })
                 }
-                v.text("sub-of-$gi", "of the following:", st_hdr_txt)
+                v.text("sub-of-$sid", "of the following:", st_hdr_txt)
             }
             // Same 3-action stepper pill (−  +  ☰) on the group header
-            v.row("sub-step-$gi", ui.Box { w: .Hug, h: .Fixed { pt: 26.0 }, align: .Center, style: st_step_wrap }) { mut v =>
-                v.row("sub-rm-$gi", ui.Box { w: .Fixed { pt: 21.0 }, h: .Fill, justify: .Center, align: .Center, style: st_step_btn }) { mut v =>
+            v.row("sub-step-$sid", ui.Box { w: .Hug, h: .Fixed { pt: 26.0 }, align: .Center, style: st_step_wrap }) { mut v =>
+                v.row("sub-rm-$sid", ui.Box { w: .Fixed { pt: 21.0 }, h: .Fill, justify: .Center, align: .Center, style: st_step_btn }) { mut v =>
                     v.on_click(Msg.RemoveSubgroup { group_id: sub.id })
-                    v.system_symbol("sub-rm-ic-$gi", "minus", 9.5, 9.5, 1u8, .Color { color: p.muted_fg })
+                    v.system_symbol("sub-rm-ic-$sid", "minus", 9.5, 9.5, 1u8, .Color { color: p.muted_fg })
                 }
-                v.rect("sub-sd1-$gi", ui.Box { w: .Fixed { pt: 1.0 }, h: .Fixed { pt: 12.0 }, style: st_div })
-                v.row("sub-add-$gi", ui.Box { w: .Fixed { pt: 21.0 }, h: .Fill, justify: .Center, align: .Center, style: st_step_btn }) { mut v =>
+                v.rect("sub-sd1-$sid", ui.Box { w: .Fixed { pt: 1.0 }, h: .Fixed { pt: 12.0 }, style: st_div })
+                v.row("sub-add-$sid", ui.Box { w: .Fixed { pt: 21.0 }, h: .Fill, justify: .Center, align: .Center, style: st_step_btn }) { mut v =>
                     v.on_click(Msg.AddRuleToSubgroup { group_id: sub.id })
-                    v.system_symbol("sub-add-ic-$gi", "plus", 9.5, 9.5, 1u8, .Color { color: p.muted_fg })
+                    v.system_symbol("sub-add-ic-$sid", "plus", 9.5, 9.5, 1u8, .Color { color: p.muted_fg })
                 }
-                v.rect("sub-sd2-$gi", ui.Box { w: .Fixed { pt: 1.0 }, h: .Fixed { pt: 12.0 }, style: st_div })
-                v.row("sub-grp-$gi", ui.Box { w: .Fixed { pt: 21.0 }, h: .Fill, justify: .Center, align: .Center, style: st_step_btn }) { mut v =>
+                v.rect("sub-sd2-$sid", ui.Box { w: .Fixed { pt: 1.0 }, h: .Fixed { pt: 12.0 }, style: st_div })
+                v.row("sub-grp-$sid", ui.Box { w: .Fixed { pt: 21.0 }, h: .Fill, justify: .Center, align: .Center, style: st_step_btn }) { mut v =>
                     v.on_click(Msg.AddSubgroupAfter { group_id: sub.id, rule_id: 0u64 })
-                    v.system_symbol("sub-grp-ic-$gi", "text.justify.left", 9.5, 9.5, 1u8, .Color { color: p.muted_fg })
+                    v.system_symbol("sub-grp-ic-$sid", "text.justify.left", 9.5, 9.5, 1u8, .Color { color: p.muted_fg })
                 }
             }
         }
         // Indented child rules (14pt indent + 2pt colored rail, zero extra box chrome)
-        v.row("sub-body-$gi", ui.Box { w: .Fill, gap: 10.0, align: .Start, pad: ui.Insets { left: 6.0, top: 0.0, right: 0.0, bottom: 0.0, specified: true } }) { mut v =>
-            v.rect("sub-rail-$gi", ui.Box { w: .Fixed { pt: 2.0 }, h: .Fill, style: st_rail })
-            v.col("sub-rows-$gi", ui.Box { w: .Fill, gap: 5.0 }) { mut v =>
+        v.row("sub-body-$sid", ui.Box { w: .Fill, gap: 10.0, align: .Start, pad: ui.Insets { left: 6.0, top: 0.0, right: 0.0, bottom: 0.0, specified: true } }) { mut v =>
+            v.rect("sub-rail-$sid", ui.Box { w: .Fixed { pt: 2.0 }, h: .Fill, style: st_rail })
+            v.col("sub-rows-$sid", ui.Box { w: .Fill, gap: 5.0 }) { mut v =>
                 for ri in 0..sub.rules.len() {
-                    draw_rule_row(sub.id, sub.rules[ri], s.filters_on_left, p, "sg-$gi-r-$ri", mut v)
+                    let sr = sub.rules[ri]
+                    let srid = sr.id
+                    draw_rule_row(sub.id, sr, s.filters_on_left, p, "sg-$sid-r-$srid", mut v)
                 }
             }
         }
@@ -3975,10 +3987,11 @@ priv fn draw_criteria_builder(s: AppState, p: Palette, mut v: ui.View<Msg>) {
             v.text("crit-refine-hdr", "Refine", st_sec)
         }
 
-        // Root rules with anchored subgroups interleaved directly underneath the row where ☰ was clicked
+        // Root rules with stable ID keys so rows part smoothly and new rows grow in place
         for i in 0..s.root_group.rules.len() {
             let r = s.root_group.rules[i]
-            draw_rule_row(s.root_group.id, r, s.filters_on_left, p, "r-$i", mut v)
+            let rid = r.id
+            draw_rule_row(s.root_group.id, r, s.filters_on_left, p, "r-$rid", mut v)
             for gi in 0..s.root_group.subgroups.len() {
                 if s.root_group.subgroups[gi].after_rule_id == r.id {
                     draw_subgroup_block(s, s.root_group.subgroups[gi], gi, p, mut v)
