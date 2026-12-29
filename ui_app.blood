@@ -2166,13 +2166,16 @@ pub fn draw_app(s: AppState, mut v: ui.View<Msg>) {
 
     let hover_tip = ""
     v.stack("app-stack", ui.Box { w: .Fill, h: .Fill }) { mut v =>
-        v.row("root", ui.Box { w: .Fill, h: .Fill, style: st_root }) { mut v =>
-            draw_sidebar(s, p, mut hover_tip, mut v)
-            draw_vsplit(p, "div-left", 0u8, mut v)
-            draw_main_workspace(s, p, mut hover_tip, mut v)
-            if s.show_preview_pane {
-                draw_vsplit(p, "div-right", 2u8, mut v)
-                draw_preview_pane(s, p, mut hover_tip, mut v)
+        v.col("app-col", ui.Box { w: .Fill, h: .Fill, style: st_root }) { mut v =>
+            draw_tab_bar(s, p, mut hover_tip, mut v)
+            v.row("root", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+                draw_sidebar(s, p, mut hover_tip, mut v)
+                draw_vsplit(p, "div-left", 0u8, mut v)
+                draw_main_workspace(s, p, mut hover_tip, mut v)
+                if s.show_preview_pane {
+                    draw_vsplit(p, "div-right", 2u8, mut v)
+                    draw_preview_pane(s, p, mut hover_tip, mut v)
+                }
             }
         }
         if s.tpl_menu_idx.is_some() || s.tc_edit_idx.is_some() {
@@ -2653,7 +2656,7 @@ priv fn draw_icon_btn(
 
 priv fn draw_sidebar(s: AppState, p: Palette, mut tip: str, mut v: ui.View<Msg>) {
     let st_side = v.style(ui.Style { bg: .Some(p.sidebar) })
-    let st_top = v.style(ui.Style { pad: ui.Insets { left: 14.0, top: 24.0, right: 12.0, bottom: 0.0, specified: true } })
+    let st_top = v.style(ui.Style { pad: ui.Insets { left: 14.0, top: 0.0, right: 12.0, bottom: 0.0, specified: true } })
     let st_scroll = v.style(ui.Style { pad: ui.Insets.xy(10.0, 6.0) })
     let st_footer = v.style(ui.Style { pad: ui.Insets.xy(10.0, 0.0) })
     let st_brand = v.style(ui.Style { color: .Some(p.fg), font: font_title() })
@@ -2687,8 +2690,8 @@ priv fn draw_sidebar(s: AppState, p: Palette, mut tip: str, mut v: ui.View<Msg>)
     let st_notice = v.style(ui.Style { color: .Some(p.link), pad: ui.Insets.xy(6.0, 2.0), font: font_section() })
 
     v.col("sidebar", ui.Box { w: .Fixed { pt: s.sidebar_w }, h: .Fill, style: st_side }) { mut v =>
-        // Top brand lockup (unified 68pt height aligns hairline across all 3 panes)
-        v.row("side-top", ui.Box { h: .Fixed { pt: 68.0 }, justify: .SpaceBetween, align: .Center, style: st_top }) { mut v =>
+        // Top brand lockup (unified 44pt height aligns hairline across all 3 panes)
+        v.row("side-top", ui.Box { h: .Fixed { pt: 44.0 }, justify: .SpaceBetween, align: .Center, style: st_top }) { mut v =>
             v.row("brand-lockup", ui.Box { w: .Hug, gap: 7.0, align: .Center }) { mut v =>
                 v.system_symbol("brand-ic", "scope", 16.0, 14.5, 2u8, .Color { color: p.tint_blue })
                 v.text("brand", "Torpedo Search", st_brand)
@@ -3011,12 +3014,13 @@ priv fn draw_path_breadcrumb_bar(s: AppState, p: Palette, mut v: ui.View<Msg>) {
 }
 
 priv fn draw_tab_bar(s: AppState, p: Palette, mut tip: str, mut v: ui.View<Msg>) {
-    let st_bar = v.style(ui.Style { bg: .Some(p.sidebar), pad: ui.Insets { left: 12.0, top: 6.0, right: 12.0, bottom: 6.0, specified: true } })
+    // Brave Browser-style top titlebar tab strip (clears macOS traffic lights on left)
+    let st_bar = v.style(ui.Style { bg: .Some(p.sidebar), pad: ui.Insets { left: 80.0, top: 5.0, right: 12.0, bottom: 5.0, specified: true } })
     let st_tab = v.style(ui.Style {
         bg: .Some(ui.Color.clear())
         hover_bg: .Some(p.sidebar_hover)
-        radius: 8.0
-        pad: ui.Insets.xy(10.0, 5.5)
+        radius: 7.0
+        pad: ui.Insets.xy(9.0, 4.5)
         animate: true
         transition: tr_micro()
     })
@@ -3025,42 +3029,37 @@ priv fn draw_tab_bar(s: AppState, p: Palette, mut tip: str, mut v: ui.View<Msg>)
         hover_bg: .Some(p.bg)
         border: .Some(p.border)
         border_w: 1.0
-        radius: 8.0
-        pad: ui.Insets.xy(10.0, 5.5)
-        shadow_blur: 6.0
-        shadow_dy: 2.0
-        shadow_alpha: 0.08
+        radius: 7.0
+        pad: ui.Insets.xy(9.0, 4.5)
+        shadow_blur: 4.0
+        shadow_dy: 1.0
+        shadow_alpha: 0.07
         animate: true
         transition: tr_micro()
     })
-    let st_dot = v.style(ui.Style { bg: .Some(p.tint_blue), radius: 999.0 })
     let st_txt = v.style(ui.Style { color: .Some(p.muted_fg), font: font_small() })
     let st_txt_on = v.style(ui.Style { color: .Some(p.fg), font: font_small_medium() })
-    let st_badge = v.style(ui.Style { bg: .Some(p.muted), color: .Some(p.muted_fg), radius: 999.0, pad: ui.Insets.xy(5.5, 1.0), font: font_section() })
-    let st_badge_on = v.style(ui.Style { bg: .Some(p.highlight_bg), color: .Some(p.highlight_fg), radius: 999.0, pad: ui.Insets.xy(5.5, 1.0), font: font_section() })
-    let st_x = v.style(ui.Style { bg: .Some(ui.Color.clear()), hover_bg: .Some(p.sidebar_active), color: .Some(p.muted_fg), radius: 5.0, pad: ui.Insets.xy(4.5, 1.5), font: font_section() })
+    let st_x = v.style(ui.Style { bg: .Some(ui.Color.clear()), hover_bg: .Some(p.sidebar_active), color: .Some(p.muted_fg), radius: 4.0, pad: ui.Insets.xy(4.0, 1.0), font: font_section() })
     let st_add = v.style(ui.Style {
         bg: .Some(ui.Color.clear())
         hover_bg: .Some(p.sidebar_hover)
         pressed_bg: .Some(p.sidebar_active)
-        radius: 7.0
-        pad: ui.Insets.xy(6.5, 5.5)
+        radius: 6.0
+        pad: ui.Insets.xy(6.0, 4.5)
         animate: true
         transition: tr_micro()
     })
     let st_div = v.style(ui.Style { bg: .Some(p.border) })
     let st_clip = v.style(ui.Style { clip_children: true })
 
-    v.row("tab-bar", ui.Box { w: .Fill, gap: 4.0, align: .Center, style: st_bar }) { mut v =>
+    v.row("tab-bar", ui.Box { w: .Fill, h: .Fixed { pt: 38.0 }, gap: 3.0, align: .Center, style: st_bar }) { mut v =>
         for ti in 0..s.tabs.len() {
             let tab = s.tabs[ti]
             let is_on = ti == s.active_tab_idx
             let tlabel = if is_on { s.active_title.clone() } else { tab.title.clone() }
-            let cnt = if is_on { s.results.len() } else { tab.results.len() }
-            let show_cnt = if is_on { s.has_searched } else { tab.has_searched }
             let ic = template_icon_name(tlabel)
             let ic_col = if is_on { template_icon_color(tlabel, p) } else { p.muted_fg }
-            v.row("tab-${tab.id}", ui.Box { w: .Fill, max_w: 224.0, justify: .SpaceBetween, align: .Center, gap: 6.0, style: if is_on { st_tab_on } else { st_tab } }) { mut v =>
+            v.row("tab-${tab.id}", ui.Box { w: .Fill, max_w: 152.0, justify: .SpaceBetween, align: .Center, gap: 5.0, style: if is_on { st_tab_on } else { st_tab } }) { mut v =>
                 v.on_click(Msg.SelectTab { idx: ti })
                 v.on_input { move ev =>
                     match ev.kind {
@@ -3077,30 +3076,20 @@ priv fn draw_tab_bar(s: AppState, p: Palette, mut tip: str, mut v: ui.View<Msg>)
                     }
                 }
                 v.row("tab-l-${tab.id}", ui.Box { w: .Fill, gap: 6.0, align: .Center, style: st_clip }) { mut v =>
-                    if is_on {
-                        v.rect("tab-dot-${tab.id}", ui.Box { w: .Fixed { pt: 5.0 }, h: .Fixed { pt: 5.0 }, style: st_dot })
-                    }
-                    v.system_symbol("tab-ic-${tab.id}", ic, 12.5, 11.5, if is_on { 1u8 } else { 0u8 }, .Color { color: ic_col })
+                    v.system_symbol("tab-ic-${tab.id}", ic, 12.0, 11.5, if is_on { 1u8 } else { 0u8 }, .Color { color: ic_col })
                     v.text_box("tab-t-${tab.id}", tlabel, .Hug, .Fixed { pt: 16.0 }, if is_on { st_txt_on } else { st_txt })
                 }
-                v.row("tab-r-${tab.id}", ui.Box { w: .Hug, gap: 4.0, align: .Center }) { mut v =>
-                    if show_cnt {
-                        v.text("tab-c-${tab.id}", "$cnt", if is_on { st_badge_on } else { st_badge })
-                    }
-                    if s.tabs.len() > 1u64 {
-                        v.button_styled("tab-x-${tab.id}", "×", st_x, Msg.CloseTab { idx: ti })
-                    }
+                if s.tabs.len() > 1u64 {
+                    v.button_styled("tab-x-${tab.id}", "×", st_x, Msg.CloseTab { idx: ti })
                 }
             }
             if v.hover_within(v.last_id()) { tip = "Drag to reorder · Right-click to clone" }
             if ti + 1u64 < s.tabs.len() && !is_on && (ti + 1u64) != s.active_tab_idx {
-                v.rect("tab-d-${tab.id}", ui.Box { w: .Fixed { pt: 1.0 }, h: .Fixed { pt: 14.0 }, style: st_div })
+                v.rect("tab-d-${tab.id}", ui.Box { w: .Fixed { pt: 1.0 }, h: .Fixed { pt: 13.0 }, style: st_div })
             }
         }
-        v.row("tab-ctrls", ui.Box { w: .Hug, gap: 2.0, align: .Center }) { mut v =>
-            draw_icon_btn("tab-add", "plus", p.muted_fg, "", st_add, st_txt, Msg.NewTab, mut v)
-            if v.hover_within(v.last_id()) { tip = "New tab (⌘T)" }
-        }
+        draw_icon_btn("tab-add", "plus", p.muted_fg, "", st_add, st_txt, Msg.NewTab, mut v)
+        if v.hover_within(v.last_id()) { tip = "New tab (⌘T)" }
     }
     draw_hline(p, "tab-sep", mut v)
 }
@@ -3118,7 +3107,6 @@ priv fn draw_main_workspace(s: AppState, p: Palette, mut tip: str, mut v: ui.Vie
     v.col("workspace", ui.Box { w: .Fill, h: .Fill }) { mut v =>
         draw_header(s, p, mut tip, mut v)
         draw_hline(p, "hdr-sep", mut v)
-        draw_tab_bar(s, p, mut tip, mut v)
         if s.show_ai_bar {
             draw_ai_search_bar(s, p, mut v)
         }
@@ -3212,7 +3200,7 @@ priv fn draw_folder_tooltip_overlay(full_path: str, is_excl: bool, p: Palette, m
 }
 
 priv fn draw_header(s: AppState, p: Palette, mut tip: str, mut v: ui.View<Msg>) {
-    let st_hdr = v.style(ui.Style { pad: ui.Insets { left: 20.0, top: 24.0, right: 20.0, bottom: 0.0, specified: true } })
+    let st_hdr = v.style(ui.Style { pad: ui.Insets { left: 20.0, top: 0.0, right: 20.0, bottom: 0.0, specified: true } })
     let st_title = v.style(ui.Style { color: .Some(p.fg), font: font_title() })
     let st_count = v.style(ui.Style { bg: .Some(p.muted), color: .Some(p.muted_fg), radius: 999.0, pad: ui.Insets.xy(8.0, 2.5), font: font_section() })
     let st_primary = v.style(style_btn_primary(p))
@@ -3221,7 +3209,7 @@ priv fn draw_header(s: AppState, p: Palette, mut tip: str, mut v: ui.View<Msg>) 
     let st_active = v.style(style_pill_active(p))
     let st_active_txt = v.style(ui.Style { color: .Some(p.highlight_fg), font: font_small_medium() })
 
-    v.row("header", ui.Box { h: .Fixed { pt: 68.0 }, justify: .SpaceBetween, align: .Center, style: st_hdr }) { mut v =>
+    v.row("header", ui.Box { h: .Fixed { pt: 44.0 }, justify: .SpaceBetween, align: .Center, style: st_hdr }) { mut v =>
         v.row("hdr-left", ui.Box { w: .Hug, gap: 8.0, align: .Center }) { mut v =>
             let can_back = s.history_idx > 0u64
             let can_fwd = s.history_idx + 1u64 < s.history.len()
@@ -4500,7 +4488,7 @@ priv fn draw_fact_row(key: str, symbol: str, label: str, val: str, p: Palette, m
 
 priv fn draw_preview_pane(s: AppState, p: Palette, mut tip: str, mut v: ui.View<Msg>) {
     let st_wrap = v.style(ui.Style { bg: .Some(p.sidebar), animate: true, fade_enter: true, fade_exit: true, transition: tr_layout() })
-    let st_pv_hdr = v.style(ui.Style { pad: ui.Insets { left: 16.0, top: 24.0, right: 14.0, bottom: 0.0, specified: true } })
+    let st_pv_hdr = v.style(ui.Style { pad: ui.Insets { left: 16.0, top: 0.0, right: 14.0, bottom: 0.0, specified: true } })
     let st_pv_body = v.style(ui.Style { pad: ui.Insets.xy(16.0, 12.0) })
     let st_title = v.style(ui.Style { color: .Some(p.fg), font: font_title() })
     let st_path = v.style(ui.Style { color: .Some(p.muted_fg), font: font_mono() })
@@ -4539,7 +4527,7 @@ priv fn draw_preview_pane(s: AppState, p: Palette, mut tip: str, mut v: ui.View<
             })
             let st_prim_txt = v.style(ui.Style { color: .Some(p.primary_fg), font: font_small_medium() })
             let st_btn_txt = v.style(ui.Style { color: .Some(p.fg), font: font_small_medium() })
-            v.row("pv-top", ui.Box { h: .Fixed { pt: 68.0 }, justify: .SpaceBetween, align: .Center, style: st_pv_hdr }) { mut v =>
+            v.row("pv-top", ui.Box { h: .Fixed { pt: 44.0 }, justify: .SpaceBetween, align: .Center, style: st_pv_hdr }) { mut v =>
                 v.row("pv-top-l", ui.Box { w: .Fill, gap: 8.0, align: .Center }) { mut v =>
                     draw_file_icon("pv-fic", item.path, 20.0, mut v)
                     v.text("pv-name", item.name, st_title)
@@ -4831,7 +4819,7 @@ priv fn draw_preview_pane(s: AppState, p: Palette, mut tip: str, mut v: ui.View<
                 }
             }
         } else {
-            v.row("pv-top-empty", ui.Box { h: .Fixed { pt: 68.0 }, justify: .SpaceBetween, align: .Center, style: st_pv_hdr }) { mut v =>
+            v.row("pv-top-empty", ui.Box { h: .Fixed { pt: 44.0 }, justify: .SpaceBetween, align: .Center, style: st_pv_hdr }) { mut v =>
                 v.text("pv-empty-hdr", "Preview", st_title)
                 v.button_styled("pv-close-e", "×", st_ghost, Msg.ClosePreview)
             }
