@@ -218,7 +218,8 @@ priv fn open_window_slot(home: str, first: bool) -> Option<WindowSlot> needs { M
     }
     let init_sink = ui.dispatch_prepare(mut w)
     init_sink.after(std.time.millis(120i64), Msg.PollDrop)
-    ui.dispatch_commit(mut w, move init_sink)
+    ui.dispatch_enqueue(mut w, move init_sink)
+    ui.start_refresh_draft(mut w)
     let (drv, pump) = ui.engine.RunDriver.begin(mut sh, mut w, 0u64)
     if pump is .Draw {
         draw_app(state, mut w.draft)
@@ -328,7 +329,8 @@ pub fn main() -> u8 {
                 let _ = install_native_menu_bar()
                 let init_sink = ui.dispatch_prepare(mut w)
                 init_sink.after(std.time.millis(120i64), Msg.PollDrop)
-                ui.dispatch_commit(mut w, move init_sink)
+                ui.dispatch_enqueue(mut w, move init_sink)
+    ui.start_refresh_draft(mut w)
                 let (drv, pump) = ui.engine.RunDriver.begin(mut sh, mut w, 16u64)
                 let clean = false
                 defer { if !clean { drv.abort(mut w) } }
@@ -339,7 +341,8 @@ pub fn main() -> u8 {
                         if menu_cmd_to_msg(mcmd, state.active_tab_idx) is .Some(mm) {
                             let sink = ui.dispatch_prepare(mut w)
                             handle_event(mut state, move mm, mut sink, mut sh)
-                            ui.dispatch_commit(mut w, move sink)
+                            ui.dispatch_enqueue(mut w, move sink)
+                            ui.start_refresh_draft(mut w)
                             pump = .Draw
                         }
                     }
@@ -354,7 +357,8 @@ pub fn main() -> u8 {
                         .On { msg } => {
                             let sink = ui.dispatch_prepare(mut w)
                             handle_event(mut state, move msg, mut sink, mut sh)
-                            ui.dispatch_commit(mut w, move sink)
+                            ui.dispatch_enqueue(mut w, move sink)
+                            ui.start_refresh_draft(mut w)
                             pump = .Draw
                         }
                     }
