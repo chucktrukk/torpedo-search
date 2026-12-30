@@ -583,6 +583,12 @@ uint64_t ts_file_meta(const uint8_t *path_ptr, size_t path_len, uint8_t *out_buf
             }
             if (dur) CFRelease(dur);
 
+            char cdbuf[160];
+            mditem_copy_str(item, kMDItemCodecs, cdbuf, sizeof(cdbuf));
+            if (cdbuf[0] != '\0') {
+                append_kv(dst, out_cap, &len, "codecs", cdbuf);
+            }
+
             CFArrayRef authors = (CFArrayRef)MDItemCopyAttribute(item, kMDItemAuthors);
             if (authors && CFGetTypeID(authors) == CFArrayGetTypeID()) {
                 CFIndex ac = CFArrayGetCount(authors);

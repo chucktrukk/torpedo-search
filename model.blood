@@ -533,6 +533,7 @@ pub struct FileMeta {
     pub dims: str = ""
     pub duration: str = ""
     pub duration_secs: u64 = 0u64
+    pub codecs: str = ""
     pub authors: str = ""
     pub where_from: str = ""
     pub tags: Vec<str> = []

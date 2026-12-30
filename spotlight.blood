@@ -409,6 +409,7 @@ pub fn read_file_meta(path: str) -> FileMeta needs { MdBridge } {
                 let ds: Option<u64> = try std.num.parse_u64(v)
                 if ds is .Some(sec) { meta.duration_secs = sec }
             }
+            else if k == "codecs" { meta.codecs = move v }
             else if k == "authors" { meta.authors = move v }
             else if k == "where_from" { meta.where_from = move v }
             else if k == "tags" {
