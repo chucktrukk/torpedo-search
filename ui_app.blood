@@ -73,6 +73,9 @@ pub enum Msg {
     AddSubgroup
     AddSubgroupAfter { group_id: u64, rule_id: u64 }
     RemoveSubgroup { group_id: u64 }
+    ToggleSubgroupExpanded { group_id: u64 }
+    SetPillAddInput { value: str }
+    CommitPillTerm { group_id: u64, field: CriterionField, op: RelOp }
     SetSubgroupBoolOp { group_id: u64, op: BoolOp }
     CycleSubgroupBoolOp { group_id: u64 }
     AddRuleToSubgroup { group_id: u64 }
@@ -94,6 +97,7 @@ pub enum Msg {
     RemoveScope { idx: u64 }
     SetNewExcludeInput { value: str }
     AddExclude
+    AddQuickExclude { path: str }
     RemoveExclude { idx: u64 }
     CyclePostFilterMode
     SetPostFilterPattern { value: str }
@@ -132,6 +136,7 @@ pub enum Msg {
     QuickLookSelected
     CopySelectedPath
     CopySelectedFile
+    TrashSelectedFile
     SearchInRowFolder { idx: u64 }
     SkipRowFolder { idx: u64 }
     TrashRowFile { idx: u64 }
@@ -192,7 +197,10 @@ pub struct AppState {
     pub ai_gen: u64 = 0u64
     pub ai_ticks: u64 = 0u64
     pub ai_stream_hint: str = ""
+    pub ai_instant_pills: Vec<str> = []
     pub ai_error: str = ""
+    pub pill_add_input: str = ""
+    pub expanded_subgroups: Vec<u64> = []
     pub show_save_template: bool = false
     pub show_new_tag_class: bool = false
     pub show_scope_editor: bool = false
@@ -1198,7 +1206,36 @@ pub fn reduce_pure(mut s: AppState, move msg: Msg) -> u8 {
             }
             s.root_group.subgroups = move out
             recompute_query_preview(mut s)
+            1u8
+        }
+        .ToggleSubgroupExpanded { group_id } => {
+            if s.expanded_subgroups.contains(group_id) {
+                let out: Vec<u64> = []
+                for id in s.expanded_subgroups {
+                    if id != group_id { out.push(id) }
+                }
+                s.expanded_subgroups = move out
+            } else {
+                s.expanded_subgroups.push(group_id)
+            }
             0u8
+        }
+        .SetPillAddInput { value } => {
+            s.pill_add_input = move value
+            0u8
+        }
+        .CommitPillTerm { group_id, field, op } => {
+            let v_trim = s.pill_add_input.trim()
+            if v_trim.is_empty() { return 0u8 }
+            let rid = alloc_id(mut s)
+            for gi in 0..s.root_group.subgroups.len() {
+                if s.root_group.subgroups[gi].id == group_id {
+                    s.root_group.subgroups[gi].rules.push(CriterionRule { id: rid, field: field, op: op, value: v_trim.clone() })
+                }
+            }
+            s.pill_add_input = ""
+            recompute_query_preview(mut s)
+            1u8
         }
         .SetSubgroupBoolOp { group_id, op } => {
             for i in 0..s.root_group.subgroups.len() {
@@ -1358,11 +1395,11 @@ pub fn reduce_pure(mut s: AppState, move msg: Msg) -> u8 {
                 s.search_scopes.push(move path)
             }
             s.show_scope_editor = false
-            0u8
+            1u8
         }
         .RemoveScope { idx } => {
             s.search_scopes = remove_str_at(s.search_scopes, idx)
-            0u8
+            1u8
         }
         .SetNewExcludeInput { value } => {
             s.new_exclude_input = move value
@@ -1375,11 +1412,18 @@ pub fn reduce_pure(mut s: AppState, move msg: Msg) -> u8 {
                 s.new_exclude_input = ""
                 s.show_exclude_editor = false
             }
-            0u8
+            1u8
+        }
+        .AddQuickExclude { path } => {
+            if !s.exclude_paths.contains(path) {
+                s.exclude_paths.push(move path)
+            }
+            s.show_exclude_editor = false
+            1u8
         }
         .RemoveExclude { idx } => {
             s.exclude_paths = remove_str_at(s.exclude_paths, idx)
-            0u8
+            1u8
         }
         .CyclePostFilterMode => {
             s.post_filter.mode = s.post_filter.mode.next()
@@ -1690,6 +1734,13 @@ pub fn reduce_pure(mut s: AppState, move msg: Msg) -> u8 {
             s.status_notice = "Copied file"
             s.row_menu_idx = .None
             13u8
+        }
+        .TrashSelectedFile => {
+            if s.selected_idx is .Some(i) && i < s.results.len() {
+                s.row_menu_idx = .None
+                return 12u8
+            }
+            0u8
         }
         .SearchInRowFolder { idx } => {
             s.row_menu_idx = .None
@@ -2339,12 +2390,27 @@ pub fn handle_event(mut s: AppState, move msg: Msg, mut cmds: ui.Cmds<Msg>, mut 
     } else if effect == 15u8 {
         s.ai_ticks = 0u64
         s.ai_stream_hint = "Connecting to OpenCode..."
+        // Instant local first pass (< 1ms) so results start populating immediately while OpenCode streams
+        let local_parsed = parse_quick_query(s.ai_prompt)
+        let pills: Vec<str> = []
+        for tk in local_parsed.tokens {
+            if is_structured_pill(tk) {
+                pills.push(tk.label.clone())
+            }
+        }
+        s.ai_instant_pills = move pills
+        if !s.ai_instant_pills.is_empty() {
+            s.quick_query = s.ai_prompt.clone()
+            recompute_query_preview(mut s)
+            cmds.send(Msg.RunSearch)
+        }
         s.ai_gen = start_ai_search_async(s.ai_prompt)
         if s.ai_gen != 0u64 {
             cmds.after(std.time.millis(120i64), Msg.PollAiSearch)
         } else {
             s.ai_loading = false
             s.ai_stream_hint = ""
+            s.ai_instant_pills = []
             s.ai_error = "Could not start OpenCode"
         }
     } else if effect == 16u8 {
@@ -2372,6 +2438,7 @@ pub fn handle_event(mut s: AppState, move msg: Msg, mut cmds: ui.Cmds<Msg>, mut 
         }
         s.ai_gen = 0u64
         s.ai_loading = false
+        s.ai_instant_pills = []
         let parsed = parse_ai_search_spec(raw)
         if parsed is .Some(spec) {
             apply_ai_spec(mut s, spec)
@@ -2534,6 +2601,10 @@ pub fn draw_app(s: AppState, mut v: ui.View<Msg>) {
     v.key(ui.KeyIn.Char { ch: 91u32 }, ui.Mods { cmd: true, shift: true }, Msg.PrevTab)
     v.key(ui.KeyIn.Char { ch: 93u32 }, ui.Mods { cmd: true, shift: true }, Msg.NextTab)
     v.key(ui.KeyIn.Char { ch: 114u32 }, ui.Mods { cmd: true }, Msg.RevealSelectedFile)
+    v.key(ui.KeyIn.Char { ch: 111u32 }, ui.Mods { cmd: true }, Msg.OpenSelectedFile)
+    v.key(ui.KeyIn.Char { ch: 121u32 }, ui.Mods { cmd: true }, Msg.QuickLookSelected)
+    v.key(ui.KeyIn.Char { ch: 99u32 }, ui.Mods { cmd: true, shift: true }, Msg.CopySelectedPath)
+    v.key(ui.KeyIn.Backspace, ui.Mods { cmd: true }, Msg.TrashSelectedFile)
     v.key(ui.KeyIn.Up, ui.Mods {}, Msg.SelectPrevResult)
     v.key(ui.KeyIn.Down, ui.Mods {}, Msg.SelectNextResult)
     v.key(ui.KeyIn.Escape, ui.Mods {}, Msg.CloseAllOverlays)
@@ -3337,6 +3408,39 @@ priv fn draw_ai_search_bar(s: AppState, p: Palette, mut v: ui.View<Msg>) {
             }
             v.button_styled("ai-go", if s.ai_loading { "Building..." } else { "Build" }, st_btn, Msg.RunAiSearch)
         }
+        if s.ai_loading {
+            let st_prog_track = v.style(ui.Style { bg: .Some(p.muted), radius: 2.0 })
+            let st_prog_fill = v.style(ui.Style { bg: .Some(p.tint_purple), radius: 2.0, animate: true, transition: tr_micro() })
+            let prog_w: f32 = 80.0 + ((s.ai_ticks % 12u64).to_f32() * 44.0)
+            v.row("ai-prog-track", ui.Box { w: .Fill, h: .Fixed { pt: 2.0 }, style: st_prog_track }) { mut v =>
+                v.rect("ai-prog-fill", ui.Box { w: .Fixed { pt: prog_w }, h: .Fixed { pt: 2.0 }, style: st_prog_fill })
+            }
+            if !s.ai_instant_pills.is_empty() {
+                let st_ipill = v.style(ui.Style {
+                    bg: .Some(p.bg)
+                    border: .Some(p.border)
+                    border_w: 1.0
+                    radius: 999.0
+                    pad: ui.Insets.xy(8.0, 2.5)
+                    animate: true
+                    fade_enter: true
+                    transition: tr_micro()
+                })
+                let st_itx = v.style(ui.Style { color: .Some(p.fg), font: font_section() })
+                v.row("ai-instant-row", ui.Box { w: .Fill, gap: 6.0, align: .Center }) { mut v =>
+                    for pi in 0..s.ai_instant_pills.len() {
+                        v.row("ai-ip-$pi", ui.Box { w: .Hug, gap: 4.0, align: .Center, style: st_ipill }) { mut v =>
+                            v.system_symbol("ai-ip-ck-$pi", "checkmark.circle.fill", 11.0, 10.5, 1u8, .Color { color: p.tint_green })
+                            v.text("ai-ip-tx-$pi", s.ai_instant_pills[pi], st_itx)
+                        }
+                    }
+                    v.row("ai-ip-ref", ui.Box { w: .Hug, gap: 4.0, align: .Center, style: st_stream_pill }) { mut v =>
+                        v.system_symbol("ai-ip-sp", "sparkles", 10.5, 10.0, 1u8, .Color { color: p.tint_purple })
+                        v.text("ai-ip-rt", "Refining with OpenCode...", st_stream_tx)
+                    }
+                }
+            }
+        }
         if !s.ai_error.is_empty() {
             v.text("ai-err", s.ai_error, st_err)
         }
@@ -3907,6 +4011,29 @@ priv fn root_has_rule_id(rules: Vec<CriterionRule>, id: u64) -> bool {
     false
 }
 
+priv fn can_render_pill_card(sub: CriteriaGroup, expanded: Vec<u64>) -> bool {
+    if expanded.contains(sub.id) { return false }
+    if sub.rules.len() < 2u64 { return false }
+    if sub.bool_op is .All { return false }
+    let f0 = sub.rules[0].field
+    let o0 = sub.rules[0].op
+    let text_like = match f0 {
+        .Name => true
+        .TextContent => true
+        .Extension => true
+        .Tag => true
+        .AnyAttribute => true
+        _ => false
+    }
+    if !text_like { return false }
+    for r in sub.rules {
+        if r.field != f0 || r.op != o0 || r.value.trim().is_empty() {
+            return false
+        }
+    }
+    true
+}
+
 priv fn draw_subgroup_block(
     s: AppState,
     sub: CriteriaGroup,
@@ -3950,6 +4077,7 @@ priv fn draw_subgroup_block(
         transition: tr_layout()
     })
     let sid = sub.id
+    let use_pills = can_render_pill_card(sub, s.expanded_subgroups)
 
     v.col("sub-$sid", ui.Box { w: .Fill, gap: 5.0, pad: ui.Insets { left: 0.0, top: 3.0, right: 0.0, bottom: 2.0, specified: true }, style: st_sub_anim }) { mut v =>
         v.row("sub-hdr-$sid", ui.Box { w: .Fill, h: .Fixed { pt: 28.0 }, justify: .SpaceBetween, align: .Center }) { mut v =>
@@ -3979,14 +4107,83 @@ priv fn draw_subgroup_block(
                 }
             }
         }
-        // Indented child rules (14pt indent + 2pt colored rail, zero extra box chrome)
+        // Indented child body: compact multi-value OR pill card OR full rule rows
         v.row("sub-body-$sid", ui.Box { w: .Fill, gap: 10.0, align: .Start, pad: ui.Insets { left: 6.0, top: 0.0, right: 0.0, bottom: 0.0, specified: true } }) { mut v =>
             v.rect("sub-rail-$sid", ui.Box { w: .Fixed { pt: 2.0 }, h: .Fill, style: st_rail })
-            v.col("sub-rows-$sid", ui.Box { w: .Fill, gap: 5.0 }) { mut v =>
-                for ri in 0..sub.rules.len() {
-                    let sr = sub.rules[ri]
-                    let srid = sr.id
-                    draw_rule_row(sub.id, sr, s.filters_on_left, p, "sg-$sid-r-$srid", mut v)
+            if use_pills {
+                let f0 = sub.rules[0].field
+                let o0 = sub.rules[0].op
+                let (f_ic, f_col) = field_jewel_icon(f0, p)
+                let st_pcard = v.style(ui.Style {
+                    bg: .Some(p.bg)
+                    border: .Some(p.border)
+                    border_w: 1.0
+                    radius: 8.0
+                    squircle: true
+                    pad: ui.Insets.xy(10.0, 8.0)
+                    shadow_blur: 3.0
+                    shadow_dy: 1.0
+                    shadow_alpha: 0.04
+                })
+                let st_chip = v.style(style_pill_active(p))
+                let st_chip_tx = v.style(ui.Style { color: .Some(p.highlight_fg), font: font_small_medium() })
+                let st_chip_x = v.style(ui.Style { color: .Some(p.muted_fg), font: font_small() })
+                let st_p_in = v.style(ui.Style {
+                    bg: .Some(p.surface_subtle)
+                    border: .Some(p.border)
+                    border_w: 1.0
+                    color: .Some(p.fg)
+                    radius: 6.0
+                    pad: ui.Insets.xy(7.0, 3.0)
+                    font: font_small()
+                })
+                let st_exp_btn = v.style(style_btn_ghost(p, p.bg))
+                let st_exp_tx = v.style(ui.Style { color: .Some(p.muted_fg), font: font_section() })
+
+                v.col("sub-pcard-$sid", ui.Box { w: .Fill, gap: 6.0, style: st_pcard }) { mut v =>
+                    v.row("sub-pc-top-$sid", ui.Box { w: .Fill, justify: .SpaceBetween, align: .Center }) { mut v =>
+                        v.row("sub-pc-l-$sid", ui.Box { w: .Hug, gap: 5.0, align: .Center }) { mut v =>
+                            v.system_symbol("sub-pc-ic-$sid", f_ic, 12.0, 11.0, 1u8, .Color { color: f_col })
+                            v.text("sub-pc-f-$sid", f0.label(), st_op_pill_tx)
+                            v.text("sub-pc-o-$sid", o0.label_for(f0), st_hdr_txt)
+                        }
+                        draw_icon_btn("sub-pc-exp-$sid", "list.bullet", p.muted_fg, "Rows", st_exp_btn, st_exp_tx, Msg.ToggleSubgroupExpanded { group_id: sub.id }, mut v)
+                    }
+                    // Render editable chips in clean rows of 3 so they never overflow
+                    let total = sub.rules.len()
+                    let row_i: u64 = 0u64
+                    while row_i < total {
+                        let end_i = if row_i + 3u64 < total { row_i + 3u64 } else { total }
+                        v.row("sub-pr-$sid-$row_i", ui.Box { w: .Fill, gap: 5.0, align: .Center }) { mut v =>
+                            for pi in row_i..end_i {
+                                let pr = sub.rules[pi]
+                                let prid = pr.id
+                                v.row("sub-chip-$sid-$prid", ui.Box { w: .Hug, gap: 5.0, align: .Center, style: st_chip }) { mut v =>
+                                    v.on_click(Msg.RemoveRule { group_id: sub.id, rule_id: pr.id })
+                                    v.text("sub-ctx-$sid-$prid", pr.value, st_chip_tx)
+                                    v.text("sub-cx-$sid-$prid", "×", st_chip_x)
+                                }
+                            }
+                        }
+                        row_i += 3u64
+                    }
+                    v.row("sub-pc-add-$sid", ui.Box { w: .Fill, gap: 6.0, align: .Center }) { mut v =>
+                        v.field(
+                            "sub-pin-$sid",
+                            "+ add term...",
+                            s.pill_add_input,
+                            ui.FieldSpec { h: .Fixed { pt: 24.0 }, style: st_p_in },
+                        ) { move val => Msg.SetPillAddInput { value: move val } }
+                        v.on_key(ui.KeyIn.Enter, ui.Mods {}, Msg.CommitPillTerm { group_id: sub.id, field: f0, op: o0 })
+                    }
+                }
+            } else {
+                v.col("sub-rows-$sid", ui.Box { w: .Fill, gap: 5.0 }) { mut v =>
+                    for ri in 0..sub.rules.len() {
+                        let sr = sub.rules[ri]
+                        let srid = sr.id
+                        draw_rule_row(sub.id, sr, s.filters_on_left, p, "sg-$sid-r-$srid", mut v)
+                    }
                 }
             }
         }
@@ -4264,6 +4461,23 @@ priv fn draw_scopes_and_filter_bar(s: AppState, p: Palette, mut tip: str, mut v:
             )
         }
 
+        // 1-click Search In folder presets (only show folders not already included)
+        let st_qchip = v.style(style_ghost_preset(p))
+        let q_scopes: Vec<(str, str)> = [
+            ("+ Desktop", "~/Desktop"),
+            ("+ Downloads", "~/Downloads"),
+            ("+ Documents", "~/Documents"),
+            ("+ Sites", "~/Sites"),
+        ]
+        v.row("scope-q-row", ui.Box { w: .Fill, gap: 4.0, align: .Center, pad: ui.Insets { left: 28.0, top: 0.0, right: 0.0, bottom: 2.0, specified: true } }) { mut v =>
+            for qi in 0..q_scopes.len() {
+                let (qlbl, qpath) = q_scopes[qi]
+                if !s.search_scopes.contains(qpath) {
+                    v.button_styled("qsc-$qi", qlbl, st_qchip, Msg.AddQuickScope { path: qpath.clone() })
+                }
+            }
+        }
+
         // Row 2: Excluded folders (tip-end folder names only; full path floats in overlay tooltip on hover)
         v.row("scope-ex-row", ui.Box { justify: .SpaceBetween, align: .Center }) { mut v =>
             v.row("scope-ex-grp", ui.Box { w: .Hug, gap: 6.0, align: .Center }) { mut v =>
@@ -4288,6 +4502,21 @@ priv fn draw_scopes_and_filter_bar(s: AppState, p: Palette, mut tip: str, mut v:
                 }
                 draw_icon_btn("ex-pick", "plus", p.tint_red, "", st_add_icon, st_ghost_txt, Msg.PickExcludeFolder, mut v)
                 if v.hover_within(v.last_id()) { tip = "Add folder to exclude" }
+            }
+        }
+
+        // 1-click Exclude presets (only show folders not already excluded)
+        let q_excls: Vec<(str, str)> = [
+            ("+ node_modules", "node_modules"),
+            ("+ .git", ".git"),
+            ("+ dist", "dist"),
+        ]
+        v.row("excl-q-row", ui.Box { w: .Fill, gap: 4.0, align: .Center, pad: ui.Insets { left: 28.0, top: 0.0, right: 0.0, bottom: 2.0, specified: true } }) { mut v =>
+            for ei in 0..q_excls.len() {
+                let (elbl, epath) = q_excls[ei]
+                if !s.exclude_paths.contains(epath) {
+                    v.button_styled("qex-$ei", elbl, st_qchip, Msg.AddQuickExclude { path: epath.clone() })
+                }
             }
         }
 
@@ -5606,7 +5835,7 @@ priv fn draw_preview_pane(s: AppState, p: Palette, mut tip: str, mut v: ui.View<
                 }
 
                 if s.preview is .Some(pv) {
-                    // Headline stat strip (Size, Pages/Dimensions/Duration)
+                    // Rich 2x2 media & document stat cards
                     if !pv.meta.is_dir {
                         let st_stat_card = v.style(ui.Style {
                             bg: .Some(p.bg)
@@ -5620,36 +5849,50 @@ priv fn draw_preview_pane(s: AppState, p: Palette, mut tip: str, mut v: ui.View<
                         })
                         let st_stat_k = v.style(ui.Style { color: .Some(p.muted_fg), font: font_section() })
                         let st_stat_v = v.style(ui.Style { color: .Some(p.fg), font: font_medium() })
-                        v.row("pv-stats-strip", ui.Box { w: .Fill, gap: 6.0 }) { mut v =>
-                            v.col("stat-sz", ui.Box { w: .Fill, gap: 1.0, style: st_stat_card }) { mut v =>
-                                v.text("stat-sz-k", "Size", st_stat_k)
-                                v.text("stat-sz-v", format_size(pv.meta.size_bytes), st_stat_v)
+                        v.col("pv-stats-grid", ui.Box { w: .Fill, gap: 6.0 }) { mut v =>
+                            v.row("pv-stats-r1", ui.Box { w: .Fill, gap: 6.0 }) { mut v =>
+                                v.col("stat-sz", ui.Box { w: .Fill, gap: 1.0, style: st_stat_card }) { mut v =>
+                                    v.text("stat-sz-k", "Size", st_stat_k)
+                                    v.text("stat-sz-v", format_size(pv.meta.size_bytes), st_stat_v)
+                                }
+                                if !pv.meta.duration.is_empty() {
+                                    v.col("stat-dur", ui.Box { w: .Fill, gap: 1.0, style: st_stat_card }) { mut v =>
+                                        v.text("stat-dur-k", "Duration", st_stat_k)
+                                        v.text("stat-dur-v", pv.meta.duration, st_stat_v)
+                                    }
+                                } else if !pv.meta.pages.is_empty() {
+                                    v.col("stat-pg", ui.Box { w: .Fill, gap: 1.0, style: st_stat_card }) { mut v =>
+                                        v.text("stat-pg-k", "Pages", st_stat_k)
+                                        v.text("stat-pg-v", pv.meta.pages, st_stat_v)
+                                    }
+                                } else if pv.line_count > 0u64 {
+                                    v.col("stat-ln", ui.Box { w: .Fill, gap: 1.0, style: st_stat_card }) { mut v =>
+                                        v.text("stat-ln-k", "Lines", st_stat_k)
+                                        v.text("stat-ln-v", "${pv.line_count}", st_stat_v)
+                                    }
+                                }
                             }
-                            if !pv.meta.pages.is_empty() {
-                                v.col("stat-pg", ui.Box { w: .Fill, gap: 1.0, style: st_stat_card }) { mut v =>
-                                    v.text("stat-pg-k", "Pages", st_stat_k)
-                                    v.text("stat-pg-v", pv.meta.pages, st_stat_v)
-                                }
-                            } else if !pv.meta.dims.is_empty() {
-                                v.col("stat-dm", ui.Box { w: .Fill, gap: 1.0, style: st_stat_card }) { mut v =>
-                                    v.text("stat-dm-k", "Dimensions", st_stat_k)
-                                    v.text("stat-dm-v", pv.meta.dims, st_stat_v)
-                                }
-                            } else if pv.line_count > 0u64 {
-                                v.col("stat-ln", ui.Box { w: .Fill, gap: 1.0, style: st_stat_card }) { mut v =>
-                                    v.text("stat-ln-k", "Lines", st_stat_k)
-                                    v.text("stat-ln-v", "${pv.line_count}", st_stat_v)
-                                }
-                            }
-                            if !pv.meta.duration.is_empty() {
-                                v.col("stat-dur", ui.Box { w: .Fill, gap: 1.0, style: st_stat_card }) { mut v =>
-                                    v.text("stat-dur-k", "Duration", st_stat_k)
-                                    v.text("stat-dur-v", pv.meta.duration, st_stat_v)
-                                }
-                            } else if pv.word_count > 0u64 {
-                                v.col("stat-wd", ui.Box { w: .Fill, gap: 1.0, style: st_stat_card }) { mut v =>
-                                    v.text("stat-wd-k", "Words", st_stat_k)
-                                    v.text("stat-wd-v", "${pv.word_count}", st_stat_v)
+                            let has_dims = !pv.meta.dims.is_empty()
+                            let has_codec = !item.codecs.is_empty()
+                            if has_dims || has_codec || pv.word_count > 0u64 {
+                                v.row("pv-stats-r2", ui.Box { w: .Fill, gap: 6.0 }) { mut v =>
+                                    if has_dims {
+                                        v.col("stat-dm", ui.Box { w: .Fill, gap: 1.0, style: st_stat_card }) { mut v =>
+                                            v.text("stat-dm-k", "Resolution", st_stat_k)
+                                            v.text("stat-dm-v", pv.meta.dims, st_stat_v)
+                                        }
+                                    }
+                                    if has_codec {
+                                        v.col("stat-cd", ui.Box { w: .Fill, gap: 1.0, style: st_stat_card }) { mut v =>
+                                            v.text("stat-cd-k", "Codec", st_stat_k)
+                                            v.text("stat-cd-v", item.codecs, st_stat_v)
+                                        }
+                                    } else if pv.word_count > 0u64 {
+                                        v.col("stat-wd", ui.Box { w: .Fill, gap: 1.0, style: st_stat_card }) { mut v =>
+                                            v.text("stat-wd-k", "Words", st_stat_k)
+                                            v.text("stat-wd-v", "${pv.word_count}", st_stat_v)
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -5756,6 +5999,16 @@ priv fn draw_preview_pane(s: AppState, p: Palette, mut tip: str, mut v: ui.View<
                         }
                     }
                 }
+            }
+            // Pinned 36pt keyboard shortcut footer (aligns with sidebar footer & bottom breadcrumb bar)
+            draw_hline(p, "pv-foot-sep", mut v)
+            let st_pv_foot = v.style(ui.Style { bg: .Some(p.sidebar), pad: ui.Insets.xy(14.0, 0.0) })
+            let st_kbd_tx = v.style(ui.Style { color: .Some(p.muted_fg), font: font_section() })
+            v.row("pv-footer", ui.Box { h: .Fixed { pt: 36.0 }, justify: .SpaceBetween, align: .Center, style: st_pv_foot }) { mut v =>
+                v.text("pv-k1", "⌘Y QuickLook", st_kbd_tx)
+                v.text("pv-k2", "⌘O Open", st_kbd_tx)
+                v.text("pv-k3", "⇧⌘C Path", st_kbd_tx)
+                v.text("pv-k4", "⌘⌫ Trash", st_kbd_tx)
             }
         } else {
             v.row("pv-top-empty", ui.Box { h: .Fixed { pt: 44.0 }, justify: .SpaceBetween, align: .Center, style: st_pv_hdr }) { mut v =>
